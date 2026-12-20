@@ -41,7 +41,44 @@ function pf2eShare(ignored, difficulty) {
     return all ? 0 : 1;
 }
 
+// (Core b1 review 12-20, with Core's overlapping-terrain rule.) This module's waivers, given to the core so they apply once, before a square's
+// effects combine: a feature the creature ignores (greater ignored, or plain difficult: gone; a greater feature with only difficult
+// ignored: ordinary) and the scene's wind on a flier the weather doesn't touch (gone). null: none. While the core applies them
+// (exemptsHere), the cost function below doesn't divide them out again.
+export function exemptionOf(system, token, segment) {
+    const region = system?.region ?? (system?.behavior ?? system?.parent)?.parent;
+    const flags = region?.flags?.[MODULE_ID];
+    if (!flags) return null;
+    const scene = region.parent ?? token?.parent;
+    if (!(scene?.grid?.isSquare ?? canvas?.grid?.isSquare)) return null;
+    const actor = token?.actor ?? token?.document?.actor;
+    if (flags.weatherRegion) return segment?.action === "fly" && ignoresWeather({ weatherIgnores: weatherIgnoresOf(actor) }, "wind-movement") ? "drop" : null;
+    const key = flags.terrain?.key;
+    const feature = key ? FEATURES[key] : null;
+    if (!(feature?.cost > 1) || !["walk", "travel"].includes(segment?.action)) return null;
+    const how = ignoresFeature(key, ignoredOf(actor));
+    if (how === "none") return null;
+    return how === "difficult" && feature.cost === 3 ? 2 : "drop";
+}
+const coreTerrain = () => game.modules?.get?.("pf2e-resolution-core")?.api?.patches?.terrain ?? null;
+const coreExempts = () => {
+    try {
+        return Boolean(coreTerrain()?.exemptsHere?.());
+    } catch {
+        return false;
+    }
+};
+
 export function installTerrainCost() {
+    try {
+        const terrain = coreTerrain();
+        if (terrain?.registerExemption && !installTerrainCost.registered) {
+            terrain.registerExemption({ module: MODULE_ID, name: "ignored features and wind", exempt: exemptionOf });
+            installTerrainCost.registered = true;
+        }
+    } catch (error) {
+        console.warn(`${MODULE_ID} | registering terrain exemptions with the core:`, error);
+    }
     const Terrain = CONFIG.Token?.movement?.TerrainData;
     if (!Terrain || typeof Terrain.getMovementCostFunction !== "function" || Terrain.getMovementCostFunction[WRAPPED]) return;
     const original = Terrain.getMovementCostFunction;
@@ -57,7 +94,8 @@ export function installTerrainCost() {
         return (from, to, distance, segment) => {
             let cost = typeof base === "function" ? base(from, to, distance, segment) : distance;
             if (segment?.teleport) return cost;
-            if (segment?.action === "fly" && windFly && square) {
+            const exempted = coreExempts();
+            if (segment?.action === "fly" && windFly && square && !exempted) {
                 const difficulty = Math.clamp(Math.round(Math.clamp(Math.trunc(segment?.terrain?.difficulty ?? 1), 1, 3) / windFly), 1, 3);
                 return distance + (difficulty - 1) * scene.grid.distance * pf2eShare(ignored, difficulty);
             }
@@ -67,7 +105,7 @@ export function installTerrainCost() {
             const here = terrain.filter((entry) => entry.region.testPoint(at));
             if (!here.length) return cost;
             // (Its own ignoring of a feature here: that region's difficulty out of the square's.)
-            const ignoring = square ? here.filter((entry) => entry.cost > 1).map((entry) => ({ entry, how: ignoresFeature(entry.key, ignored) })).filter(({ how }) => how !== "none") : [];
+            const ignoring = square && !exempted ? here.filter((entry) => entry.cost > 1).map((entry) => ({ entry, how: ignoresFeature(entry.key, ignored) })).filter(({ how }) => how !== "none") : [];
             if (ignoring.length) {
                 let difficulty = Math.clamp(Math.trunc(segment?.terrain?.difficulty ?? 1), 1, 3);
                 for (const { entry, how } of ignoring) difficulty = how === "greater" ? difficulty / entry.cost : entry.cost === 3 ? (difficulty * 2) / 3 : difficulty / entry.cost;

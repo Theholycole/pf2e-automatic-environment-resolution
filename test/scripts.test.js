@@ -152,3 +152,18 @@ test("the scene's weather look: the heaviest weather's, its level's own or the G
     assert.equal(sceneLook(state({ sandstorm: { level: "mild" } }), { looks: { sandstorm: "fxDust" } }, new Set([...foundry, "fxDust"])), "fxDust", "another module's look");
     assert.equal(sceneLook(state({ sandstorm: { level: "mild" } }), { looks: { sandstorm: "fxDust" } }, foundry), "fog", "a look Foundry no longer has: Automatic");
 });
+
+// Core b1 review 12-20: this module's waivers go to the core, applied once before overlapping terrain combines.
+test("terrain exemptions for the core: wind on a flier the weather doesn't touch, and an ignored feature", async () => {
+    const { exemptionOf } = await import("../scripts/terrain-cost.js");
+    const ID = "pf2e-automatic-environment-resolution";
+    const scene = { grid: { isSquare: true } };
+    const region = (flags) => ({ region: { parent: scene, flags: { [ID]: flags } } });
+    const creature = ({ wind = false, ignored = [] } = {}) => ({ actor: { itemTypes: { effect: wind ? [{ flags: { [ID]: { weatherIgnores: { ignores: ["wind-movement"] } } } }] : [] }, system: { movement: { terrain: { difficult: { ignored }, greater: { ignored: [] } } } } } });
+    assert.equal(exemptionOf(region({ weatherRegion: true }), creature({ wind: true }), { action: "fly" }), "drop");
+    assert.equal(exemptionOf(region({ weatherRegion: true }), creature(), { action: "fly" }), null);
+    assert.equal(exemptionOf(region({ weatherRegion: true }), creature({ wind: true }), { action: "walk" }), null);
+    assert.equal(exemptionOf(region({ terrain: { key: "ice" } }), creature({ ignored: [{ environment: "all", feature: "ice" }] }), { action: "walk" }), "drop");
+    assert.equal(exemptionOf(region({ terrain: { key: "ice" } }), creature(), { action: "walk" }), null);
+    assert.equal(exemptionOf({ region: { parent: scene, flags: {} } }, creature({ wind: true }), { action: "fly" }), null, "not this module's region");
+});
