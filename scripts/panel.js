@@ -125,7 +125,12 @@ export class EnvironmentApp extends ApplicationV2 {
             select.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.placeholder = defaults[input.dataset.envDefault] ?? (input.dataset.envDefault === "dc" ? "none" : "level's")));
         }));
         content.querySelectorAll("[data-env-page-step]").forEach((button) => button.addEventListener("click", () => this.turnShelterPage(content, Number(button.dataset.envPageStep) || 0)));
-        content.querySelectorAll("[data-env-shelter]").forEach((input) => input.addEventListener("change", () => this.shelterEdits.set(input.dataset.envShelter, input.checked)));
+        content.querySelectorAll("[data-env-shelter]").forEach((input) => input.addEventListener("change", () => {
+            this.shelterEdits.set(input.dataset.envShelter, input.checked);
+            // (The count follows the ticks before Apply.)
+            const count = content.querySelector("[data-env-shelter-count]");
+            if (count) count.textContent = String(content.querySelectorAll("[data-env-shelter]:checked").length);
+        }));
         content.querySelectorAll("[data-env-reset]").forEach((button) => button.addEventListener("click", () => button.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.value = ""))));
         content.querySelectorAll("select[name='disaster.key']").forEach((select) => select.addEventListener("change", () => {
             this.disaster = select.value;
@@ -174,7 +179,7 @@ export class EnvironmentApp extends ApplicationV2 {
             </fieldset>
             <fieldset class="pf2e-env-toggle ${state.travel?.on ? "on" : ""}"><legend><label><input type="checkbox" name="travel.on"${state.travel?.on ? " checked" : ""}> Travelling (fatigue)</label></legend>
                 <p class="hint">The party becomes fatigued after the hours the temperature and precipitation allow, counted on the world clock from now.</p></fieldset>
-            <fieldset class="pf2e-env-toggle on"><legend>Creatures (tick: sheltered) — ${count} of ${tokens.length} sheltered</legend>${pager}<ul class="pf2e-env-creatures">${preview || "<li>No tokens.</li>"}</ul></fieldset>
+            <fieldset class="pf2e-env-toggle on"><legend>Creatures (tick: sheltered) — <span data-env-shelter-count>${count}</span> of ${tokens.length} sheltered</legend>${pager}<ul class="pf2e-env-creatures">${preview || "<li>No tokens.</li>"}</ul></fieldset>
             <footer class="pf2e-env-footer"><button type="submit"><i class="fa-solid fa-check"></i> Apply weather</button><button type="button" data-action="clear"><i class="fa-solid fa-sun"></i> Clear all</button></footer>`;
     }
 

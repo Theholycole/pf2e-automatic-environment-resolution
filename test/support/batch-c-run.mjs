@@ -251,7 +251,7 @@ const settleWait = () => new Promise((resolve) => setTimeout(resolve, 120));
     out.panel = {
         lightField: { value: field.match(/value="([^"]*)"/)?.[1], placeholder: field.match(/placeholder="([^"]*)"/)?.[1] },
         severe, zero, custom, keptThroughEdit,
-        pageTwo: { pc41: rowShown(second, "PC41"), pc1: rowShown(second, "PC1"), header: second.match(/(\d+) of 41 sheltered/)?.[1] ?? null },
+        pageTwo: { pc41: rowShown(second, "PC41"), pc1: rowShown(second, "PC1"), header: second.match(/(\d+)<\/span> of 41 sheltered/)?.[1] ?? null },
         turned,
         sheltered: sceneData(sc).sheltered.length
     };
