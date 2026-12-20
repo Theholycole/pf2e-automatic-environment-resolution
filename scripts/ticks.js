@@ -83,7 +83,14 @@ async function turnEnd(combat, combatant, round) {
     }
     const blow = row.degree === "failure" || (row.degree === "criticalFailure" && !row.applied);
     if (!blow) return;
-    const claimed = await changeCard(card, (state) => (state.wind.blown ? null : { ...state, wind: { ...state.wind, blown: true }, targets: state.targets.map((target) => ({ ...target, applied: true, claim: null })) }));
+    // (Looked at again inside the card's queue, after any Apply running: blown, closed, claimed or a critical failure Apply already did —
+    // nothing. A claim is never erased.)
+    const claimed = await changeCard(card, (state) => {
+        const now = state.targets[0];
+        if (state.wind?.blown || !now || now.gone || now.claim) return null;
+        if (!(now.degree === "failure" || (now.degree === "criticalFailure" && !now.applied))) return null;
+        return { ...state, wind: { ...state.wind, blown: true }, targets: state.targets.map((target, index) => (index === 0 ? { ...target, applied: true } : target)) };
+    });
     if (!claimed) return;
     const moved = await pushToken(token, wind.wind.feet, wind.wind.direction);
     await noteToGM(`<p>${escapeHTML(token.name)} ${moved ? `is blown ${wind.wind.feet} feet ${wind.wind.direction}` : `would be blown ${wind.wind.feet} feet ${wind.wind.direction}, but something stops it`}.</p>`, { title: "Wind" });
@@ -187,7 +194,17 @@ async function recordPart(scene, id, key, messageId) {
     return sceneData(scene).pending.find((entry) => entry.id === id)?.parts.find((part) => part.key === key)?.messageId === messageId;
 }
 
+// (A pending card written before deliveries had parts — 4113169's: not guessed at, taken off the list and left to the GM, once.)
+async function quarantineOld(scene) {
+    const pending = sceneData(scene).pending;
+    const old = pending.filter((entry) => !Array.isArray(entry?.parts) || !entry.id);
+    if (!old.length) return;
+    await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending: pending.filter((entry) => !old.includes(entry)) });
+    await noteToGM(`<p>The weather's clock had ${old.length === 1 ? "a card" : `${old.length} cards`} from an older version waiting: ${old.map((entry) => escapeHTML(entry?.card?.title ?? "a card")).join(", ")}. It wasn't posted — apply it by hand if it's still due.</p>`, { title: "Weather" }).catch(() => null);
+}
+
 async function postPending(scene) {
+    await quarantineOld(scene);
     for (const { id } of [...sceneData(scene).pending]) {
         let entry = sceneData(scene).pending.find((other) => other.id === id);
         if (!entry) continue;
@@ -198,15 +215,24 @@ async function postPending(scene) {
                 // (Each creature as it was when the clock brought it: a token now carrying another creature, or gone, left out — the GMs told.)
                 const tokens = [];
                 const stale = [];
+                // (A lookup that fails isn't a creature gone: the part waits for the next tick.)
                 for (const recipient of part.recipients) {
-                    const token = await fromUuid(recipient.tokenUuid).catch(() => null);
+                    let token;
+                    try {
+                        token = await fromUuid(recipient.tokenUuid);
+                    } catch (error) {
+                        console.warn(`${MODULE_ID} | ${entry.card.title}: a creature couldn't be looked up; it goes out at the next tick.`, error);
+                        return;
+                    }
                     if (token?.actor && token.actor.uuid === recipient.actorUuid) tokens.push(token.object ?? token);
                     else stale.push(token?.name ?? "a creature no longer there");
                 }
                 if (stale.length) await noteToGM(`<p>${escapeHTML(entry.card.title)}: not for ${stale.map(escapeHTML).join(", ")} — gone or another creature since it came due.</p>`, { title: entry.card.title }).catch(() => null);
                 if (tokens.length) {
                     try {
-                        message = await postDelivery(entry.card, tokens, entry.rolled, { secret: part.key === "secret", delivery: deliveryKey(entry, part) });
+                        // (A creature the GM has hidden since it came due: that whole card the GMs'.)
+                        const secret = part.key === "secret" || tokens.some((token) => Boolean((token.document ?? token).hidden));
+                        message = await postDelivery(entry.card, tokens, entry.rolled, { secret, delivery: deliveryKey(entry, part) });
                     } catch (error) {
                         console.warn(`${MODULE_ID} | ${entry.card.title} couldn't be posted; it goes out at the next tick.`, error);
                         return;

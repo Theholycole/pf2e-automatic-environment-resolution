@@ -66,12 +66,13 @@ async function resolveAttack(message) {
     }
     const verdict = { missed: Boolean(autoMiss || weatherMiss) };
     if (!lines.length) return verdict;
+    // (The card is only telling: it failing doesn't change what the weather made of the attack.)
     await ChatMessage.create({
         content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(attacker.name)} → ${escapeHTML(target.name)}</header>${lines.join("")}</div>`,
         speaker: { alias: "Environment" },
         ...(whisper.length ? { whisper, ...(message.blind ? { blind: true } : {}) } : {}),
         flags: { [MODULE_ID]: { attack: message.id } }
-    });
+    }).catch((error) => console.warn(`${MODULE_ID} | the weather's line on an attack:`, error));
     return verdict;
 }
 

@@ -285,4 +285,57 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
     await clearRegionEffects(floor, null, [flier]);
     out.ice = { painted, later, removed, tokenGone: held(flier) };
 }
+
+// Astra's hold on cb50892: hidden between a failed post and the retry; a lookup that throws; a pending card from 4113169; Apply and a
+// turn's end at once on a critical failure; the weather's line failing on a windstorm's critical hit.
+{
+    const random = Math.random;
+    Math.random = () => 0.9;
+    for (const mode of ["hide", "lookup", "legacy"]) {
+        const s = scene({ ash: { level: "light", chance: 1000 } }), a = token(s, "Secret"), create = ChatMessage.create, resolve = globalThis.fromUuid, warn = console.warn;
+        if (mode === "legacy") s.flags[MODULE].environment.pending = [{ card: { title: "old" }, tokens: [a.uuid], apply: true }];
+        if (mode === "hide") ChatMessage.create = async () => null;
+        if (mode === "lookup") globalThis.fromUuid = async () => { throw Error("temporary"); };
+        console.warn = () => {};
+        await tickScene(s, 60);
+        const first = { hp: a.actor.hp, pending: sceneData(s).pending.length };
+        let atCreation = null;
+        ChatMessage.create = async (data) => { if (data.flags?.[MODULE]?.delivery) atCreation ??= { whisper: data.whisper ?? null, named: data.content.includes("Secret") }; return create(data); };
+        globalThis.fromUuid = resolve;
+        a.hidden = true;
+        await tickScene(s, 66);
+        ChatMessage.create = create; console.warn = warn;
+        out[`hold:${mode}`] = { first, hp: a.actor.hp, pending: sceneData(s).pending.length, atCreation, oldNote: [...messages.values()].some((m) => /from an older version/.test(m.content ?? "")) };
+    }
+    Math.random = random;
+}
+{
+    const { onTurnStart, onTurnEnd } = await get("ticks");
+    let pushes = 0;
+    game.modules.set("pf2e-resolution-core", { active: true, api: { forcedMovement: { forcedMove: async () => { pushes++; return { moved: true }; } } } });
+    const storm = scene({ wind: { level: "windstorm" } });
+    storm.grid = { size: 100, distance: 5 };
+    const flier = token(storm, "Flier");
+    flier.movementAction = "fly"; flier.actor.system.movement = { speeds: { fly: { value: 20 } } }; flier._source = { x: 500, y: 200 }; flier.width = flier.height = 1;
+    const turn = { id: "turn-together", token: flier }, combat = { round: 1 }, count = messages.size;
+    await onTurnStart(turn, combat);
+    const card = [...messages.values()].slice(count).find((m) => cardOf(m)?.wind);
+    await onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${card.id}:t0`, outcome: "criticalFailure" } } }, rolls: [{ total: 10 }] });
+    await Promise.all([applyCard(card), onTurnEnd(turn, combat)]);
+    await onTurnEnd(turn, combat);
+    out.windTogether = pushes;
+}
+{
+    const { onBreathMessage } = await get("breath");
+    const storm = scene({ wind: { level: "windstorm" } }), att = token(storm, "Archer"), tar = token(storm, "Diver");
+    const effect = doc({ flags: { [MODULE]: { air: true } }, system: { badge: { value: 4 } } });
+    tar.actor.itemTypes.effect.push(effect);
+    const attack = { actor: att.actor, token: att, whisper: [], flags: { pf2e: { context: { type: "attack-roll", outcome: "criticalSuccess", options: ["item:ranged"], target: { token: tar.uuid, actor: tar.actor.uuid } } } } };
+    const create = ChatMessage.create, warn = console.warn;
+    ChatMessage.create = async () => { throw Error("post"); };
+    console.warn = () => {};
+    await Promise.allSettled([onAttackMessage(attack), onBreathMessage(attack)]);
+    ChatMessage.create = create; console.warn = warn;
+    out.airChatFailed = effect.system.badge.value;
+}
 console.log(JSON.stringify(out));

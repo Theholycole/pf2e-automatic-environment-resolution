@@ -63,3 +63,14 @@ test("upper floors and ice: a walker with a fly Speed up high isn't flying; ice 
     assert.deepEqual(out.upperFloor, { walker: false, flier: true, noAction: true });
     assert.deepEqual(out.ice, { painted: { walker: ["terrainOffGuard"], flier: [] }, later: { walker: [], flier: ["terrainOffGuard"] }, removed: { walker: [], flier: [] }, tokenGone: [] });
 });
+
+test("Astra's hold on cb50892: hidden before the retry, the card the GMs' at creation; a failed lookup waits; an older pending card set aside for the GM, new ones through", () => {
+    assert.deepEqual(out["hold:hide"], { first: { hp: 50, pending: 1 }, hp: 40, pending: 0, atCreation: { whisper: ["gm"], named: true }, oldNote: false });
+    assert.deepEqual(out["hold:lookup"], { first: { hp: 50, pending: 1 }, hp: 40, pending: 0, atCreation: { whisper: ["gm"], named: true }, oldNote: false });
+    assert.deepEqual(out["hold:legacy"], { first: { hp: 40, pending: 0 }, hp: 40, pending: 0, atCreation: null, oldNote: true });
+});
+
+test("Apply and the turn's end at once on a critical failure: blown once; the weather's line failing still makes a windstorm's critical hit a miss for air", () => {
+    assert.equal(out.windTogether, 1);
+    assert.equal(out.airChatFailed, 4);
+});

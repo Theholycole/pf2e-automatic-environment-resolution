@@ -15,7 +15,7 @@ import { installTerrainCost } from "./terrain-cost.js";
 import { windMoveGate } from "./wind.js";
 import { onSpellCast, targetFlatCheck } from "./spells.js";
 import { syncVisuals, visualsOf } from "./visuals.js";
-import { onStructureActor, onStructureRequest, onStructureToken, onWallDeleted, placeStructures, postStructureCard, sceneStructures, structureRecord } from "./structures.js";
+import { onStructureActor, onStructureRequest, onStructureToken, onStructureWallUpdated, onWallDeleted, placeStructures, postStructureCard, sceneStructures, structureRecord } from "./structures.js";
 import { drawStructureIcons, injectWallConfig, installDoorControls, openStructureMenu, refreshStructureIcons, stripUnusedStructure } from "./structure-ui.js";
 import { placeStructure, placedStructures, removeStructure } from "./structure-template.js";
 import { disasterCard } from "../../pf2e-resolution-core/src/environment/disasters.js";
@@ -108,7 +108,10 @@ Hooks.on("renderWallConfig", (app, html) => injectWallConfig(app, html));
 Hooks.on("preUpdateWall", (wall, change) => stripUnusedStructure(wall, change));
 const wallsChanged = (wall) => wall?.parent === canvas?.scene && drawStructureIcons();
 Hooks.on("createWall", wallsChanged);
-Hooks.on("updateWall", wallsChanged);
+Hooks.on("updateWall", (wall, change) => {
+    wallsChanged(wall);
+    onStructureWallUpdated(wall, change);
+});
 Hooks.on("deleteWall", (wall) => {
     wallsChanged(wall);
     onWallDeleted(wall).catch((error) => console.warn(`${MODULE_ID} |`, error));
@@ -175,16 +178,17 @@ Hooks.on("createToken", (token) => {
 Hooks.on("deleteToken", (token) => {
     // (A linked actor taken off the scene: its weather goes with it, unless another of its tokens is still out.)
     if (!isActiveGM() || !token.actorLink || !token.actor) return;
-    // (Still out elsewhere: its weather from the token that now has it.)
-    const elsewhere = game.scenes.map((scene) => [...scene.tokens].find((other) => other.id !== token.id && other.actorId === token.actorId && other.actorLink)).filter(Boolean);
-    // (A linked creature off the scene: the Effects its regions gave it go too.)
-    clearRegionEffects(token.parent, null, [token]).catch((error) => console.warn(`${MODULE_ID} |`, error));
-    if (!elsewhere.length) clearActor(token.actor);
-    else {
-        syncToken(elsewhere.find((other) => other.parent === game.scenes.active) ?? elsewhere[0]);
-        for (const other of elsewhere.filter((entry) => entry.parent === token.parent)) reconcileToken(other).catch((error) => console.warn(`${MODULE_ID} |`, error));
-    }
+    onLinkedTokenGone(token).catch((error) => console.warn(`${MODULE_ID} |`, error));
 });
+// (In order — the Effects its regions gave it cleared, then its other tokens looked at again —, its others told apart from it by their
+// full uuid: the same id on another scene is another token. Suite review 12-20.)
+async function onLinkedTokenGone(token) {
+    const elsewhere = game.scenes.map((scene) => [...scene.tokens].find((other) => other.uuid !== token.uuid && other.actorId === token.actorId && other.actorLink)).filter(Boolean);
+    await clearRegionEffects(token.parent, null, [token]);
+    if (!elsewhere.length) return clearActor(token.actor);
+    await syncToken(elsewhere.find((other) => other.parent === game.scenes.active) ?? elsewhere[0]);
+    for (const other of elsewhere.filter((entry) => entry.parent === token.parent)) await reconcileToken(other);
+}
 
 Hooks.on("pf2e.startTurn", (combatant, encounter) => onTurnStart(combatant, encounter));
 Hooks.on("pf2e.endTurn", (combatant, encounter) => onTurnEnd(combatant, encounter));

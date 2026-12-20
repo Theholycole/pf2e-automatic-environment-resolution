@@ -276,9 +276,47 @@ export async function repairStructure(target) {
     else await inTurn(entry.holder.uuid, () => settle(structureRecord(target), entry.stats.hp));
 }
 
-// A breakable wall gone: its token with it.
+// A breakable wall's settings changed (suite review 12-20): made ordinary, its token goes and what it stopped blocking while destroyed
+// comes back; another kind or material (or its own numbers), its token remade for them, the damage it had taken carried over and its
+// condition read against the new Broken Threshold; another AC, its token's. Nothing for a wall that was never breakable.
+export function onStructureWallUpdated(wall, change) {
+    if (!isActiveGM() || wall?.documentName !== "Wall" || !foundry.utils.hasProperty(change ?? {}, `flags.${MODULE_ID}.${STRUCTURE}`)) return null;
+    return inTurn(wall.uuid, () => reconcileStructureWall(wall)).catch((error) => console.warn(`${MODULE_ID} | ${wall.id}:`, error));
+}
+
+async function reconcileStructureWall(wall) {
+    const data = flagOf(wall);
+    const tokens = [...(wall.parent?.tokens ?? [])].filter((token) => flagOf(token)?.wall === wall.id);
+    if (!data?.on) {
+        if (tokens.length) await wall.parent.deleteEmbeddedDocuments("Token", tokens.map((token) => token.id));
+        if (data?.saved) await wall.update({ ...data.saved, ...prefixed({ saved: null, condition: "intact", hp: null }) });
+        return;
+    }
+    const entry = structureRecord(wall);
+    const token = entry?.token;
+    if (!token?.actor) return;
+    const attributes = token.actor.system?.attributes ?? {};
+    const key = `${entry.data.kind}|${entry.data.material ?? ""}`;
+    const made = token.actor.getFlag?.(MODULE_ID, "structureKind") ?? token.actor.flags?.[MODULE_ID]?.structureKind ?? null;
+    const oldMax = Number(attributes.hp?.max) || 0;
+    const stale = made !== key || oldMax !== entry.stats.hp || Number(attributes.hardness) !== entry.stats.hardness;
+    if (stale) {
+        const taken = Math.max(0, oldMax - (Number(attributes.hp?.value) || 0));
+        const hp = Math.max(0, entry.stats.hp - taken);
+        await wall.parent.deleteEmbeddedDocuments("Token", tokens.map((each) => each.id));
+        await wall.update(prefixed({ hp: hp >= entry.stats.hp ? null : hp }));
+        await ensureToken(structureRecord(wall));
+        const now = structureRecord(wall);
+        if (now) await settle(now, hitPointsOf(now).value);
+        return;
+    }
+    const ac = Number.isFinite(Number(entry.data.ac)) && entry.data.ac !== null && entry.data.ac !== "" ? Number(entry.data.ac) : STRUCTURE_AC;
+    if (Number(attributes.ac?.value) !== ac) await token.actor.update({ "system.attributes.ac.value": ac });
+}
+
+// A wall gone: any structure token of it with it (breakable or no longer — suite review 12-20).
 export async function onWallDeleted(wall) {
-    if (!isActiveGM() || !flagOf(wall)?.on) return;
+    if (!isActiveGM()) return;
     const tokens = [...(wall.parent?.tokens ?? [])].filter((token) => flagOf(token)?.wall === wall.id);
     if (tokens.length) await wall.parent.deleteEmbeddedDocuments("Token", tokens.map((token) => token.id));
 }
