@@ -146,25 +146,28 @@ const settleWait = () => new Promise((resolve) => setTimeout(resolve, 120));
 // vetoed; a Broken Threshold changed alone; a destroyed iron window made glass.
 {
     const { ensureToken, onStructureActor } = await get("structures");
-    for (const mode of ["normal", "createVeto", "writeVeto", "deleteVeto", "bt", "destroyed"]) {
+    for (const mode of ["normal", "createVeto", "writeVeto", "deleteVeto", "bt", "destroyed", "orphan"]) {
         const s = room();
-        const wall = doc({ parent: s, documentName: "Wall", door: 0, ds: 0, c: [0, 0, 100, 0], move: 20, sight: 30, light: 30, sound: 20, flags: { [MODULE]: { structure: { on: true, kind: "window", material: mode === "destroyed" ? "iron" : "glass", condition: "intact" } } } });
+        const wall = doc({ parent: s, documentName: "Wall", door: 0, ds: 0, c: [0, 0, 100, 0], move: 20, sight: 30, light: 30, sound: 20, flags: { [MODULE]: { structure: { on: true, kind: "window", material: ["destroyed", "orphan"].includes(mode) ? "iron" : "glass", condition: "intact" } } } });
         s.walls.set(wall.id, wall);
         const first = await ensureToken(recordOf(wall));
         first.actor.hasCondition = function (slug) { return slug === "broken" ? Boolean(this.broken) : false; };
         first.actor.increaseCondition = async function () { this.broken = true; };
         first.actor.toggleStatusEffect = async function (key, { active }) { this.dead = active; };
         const data = wall.flags[MODULE].structure;
-        first.actor.system.attributes.hp.value = mode === "bt" ? 3 : mode === "destroyed" ? 0 : 2;
-        if (mode === "destroyed") { onStructureActor(first.actor, {}); await settleWait(); }
+        first.actor.system.attributes.hp.value = mode === "bt" ? 3 : ["destroyed", "orphan"].includes(mode) ? 0 : 2;
+        if (["destroyed", "orphan"].includes(mode)) { onStructureActor(first.actor, {}); await settleWait(); }
+        // ("orphan": its token's actor gone — the old Hit Points can't be read.)
+        const markers = first.actor;
+        if (mode === "orphan") first.actor = null;
         if (mode === "bt") data.stats = { bt: 3 };
-        else data.material = mode === "destroyed" ? "glass" : "iron";
+        else data.material = ["destroyed", "orphan"].includes(mode) ? "glass" : "iron";
         const create = s.createEmbeddedDocuments;
         if (mode === "createVeto") s.createEmbeddedDocuments = async () => [];
         if (mode === "deleteVeto") s.deleteEmbeddedDocuments = async () => [];
         if (mode === "writeVeto") wall.update = async () => null;
         // (Made tokens get the same markers' doubles.)
-        s.createEmbeddedDocuments = async (...args) => (await create(...args)).map((made) => { made.actor.hasCondition = first.actor.hasCondition; made.actor.increaseCondition = first.actor.increaseCondition; made.actor.toggleStatusEffect = first.actor.toggleStatusEffect; return made; });
+        s.createEmbeddedDocuments = async (...args) => (await create(...args)).map((made) => { made.actor.hasCondition = markers.hasCondition; made.actor.increaseCondition = markers.increaseCondition; made.actor.toggleStatusEffect = markers.toggleStatusEffect; return made; });
         if (mode === "createVeto") s.createEmbeddedDocuments = async () => [];
         await onStructureWallUpdated(wall, { flags: { [MODULE]: { structure: data } } });
         const r = recordOf(wall);
@@ -230,14 +233,26 @@ const settleWait = () => new Promise((resolve) => setTimeout(resolve, 120));
     await submit({ level: "light", beyond: 45 });
     const custom = sceneState(sc).fog.beyond;
     const keptThroughEdit = sceneData(sc).sheltered.includes(sc.tokens[40].id);
+    const rowShown = (html, name) => { const row = html.match(new RegExp(`<li data-env-page="\\d+"( hidden)?><label><input[^>]*> ${name}</label>`)); return row ? !row[1] : null; };
     app.shelterPage = 1;
     const second = await app._renderHTML();
+    // (Turned in place, with a distance typed in the window: Next then Previous change only which rows show.)
+    const rows = [...second.matchAll(/<li data-env-page="(\d+)"/g)].map((match) => ({ dataset: { envPage: match[1] }, hidden: false }));
+    const typed = { value: "45" };
+    const label = { dataset: { pages: "2" }, textContent: "" };
+    const content = { querySelector: (sel) => (sel === "[data-env-page-label]" ? label : null), querySelectorAll: (sel) => (sel === "[data-env-page]" ? rows : []) };
+    app.shelterPage = 0;
+    app.turnShelterPage(content, 1);
+    const afterNext = { page: app.shelterPage, shown: rows.filter((row) => !row.hidden).length, label: label.textContent };
+    app.turnShelterPage(content, -1);
+    const turned = { afterNext, afterPrevious: { page: app.shelterPage, shown: rows.filter((row) => !row.hidden).length }, typed: typed.value };
     app.shelterEdits.set(sc.tokens[0].id, true);
     await submit({ level: "light" });
     out.panel = {
         lightField: { value: field.match(/value="([^"]*)"/)?.[1], placeholder: field.match(/placeholder="([^"]*)"/)?.[1] },
         severe, zero, custom, keptThroughEdit,
-        pageTwo: { pc41: second.includes("PC41"), pc1: second.includes(">PC1<") || / PC1</.test(second), header: second.match(/(\d+) of 41 sheltered/)?.[1] ?? null },
+        pageTwo: { pc41: rowShown(second, "PC41"), pc1: rowShown(second, "PC1"), header: second.match(/(\d+) of 41 sheltered/)?.[1] ?? null },
+        turned,
         sheltered: sceneData(sc).sheltered.length
     };
 }
@@ -261,5 +276,28 @@ const settleWait = () => new Promise((resolve) => setTimeout(resolve, 120));
     sc.flags[MODULE].environment.state = {};
     await syncVisuals(sc);
     out.manualWeather = { shown, afterSync, afterEdit, ended: sc.weather };
+}
+
+// Astra's close (exit.mjs): two linked tokens on ice, one leaves — the Effect stays; the last leaves — it goes.
+{
+    const { setRegionFeature, regionEvent } = await get("regions");
+    const floor = scene({});
+    const a = token(floor, "Walker"), b = token(floor, "Twin");
+    b.actor = a.actor;
+    const region = doc({ parent: floor, behaviors: [], tokens: [a, b] });
+    region.uuid = `${floor.uuid}.Region.${region.id}`;
+    region.createEmbeddedDocuments = async (_, list) => { region.behaviors.push(...list.map(doc)); };
+    region.deleteEmbeddedDocuments = async (_, ids) => { region.behaviors = region.behaviors.filter((x) => !ids.includes(x.id)); };
+    region.unsetFlag = async (scope, key) => { delete region.flags[scope][key]; };
+    floor.regions = [region];
+    await setRegionFeature(region, "ice");
+    const held = () => a.actor.itemTypes.effect.filter((e) => e.flags?.[MODULE]?.region === region.uuid).length;
+    const before = held();
+    region.tokens = [a];
+    await regionEvent(region, null, { name: "tokenExit", data: { token: b } });
+    const oneLeft = held();
+    region.tokens = [];
+    await regionEvent(region, null, { name: "tokenExit", data: { token: a } });
+    out.exit = { before, oneLeft, noneLeft: held() };
 }
 console.log(JSON.stringify(out));

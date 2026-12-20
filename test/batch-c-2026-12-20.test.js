@@ -36,9 +36,14 @@ test("a linked twin deleted: the ice's Effect kept while either other token is o
 });
 
 test("the panel: the level's numbers as placeholders (light fog then severe: severe's 0); an explicit 0 and 45 kept; the 41st creature's shelter kept and paged to", () => {
-    assert.deepEqual(out.panel, { lightField: { value: "", placeholder: "60" }, severe: 0, zero: 0, custom: 45, keptThroughEdit: true, pageTwo: { pc41: true, pc1: false, header: "1" }, sheltered: 2 });
+    assert.deepEqual(out.panel, { lightField: { value: "", placeholder: "60" }, severe: 0, zero: 0, custom: 45, keptThroughEdit: true, pageTwo: { pc41: true, pc1: false, header: "1" }, turned: { afterNext: { page: 1, shown: 1, label: "Page 2 of 2" }, afterPrevious: { page: 0, shown: 40 }, typed: "45" }, sheltered: 2 });
 });
 
 test("a weather picked by hand stays through a sync and the module's ending; an explicit edit lets the module's look back, and its ending restores the scene's own", () => {
     assert.deepEqual(out.manualWeather, { shown: "fog", afterSync: "rain", afterEdit: "fog", ended: "snow" });
+});
+
+test("Astra's close on 937b24d: a destroyed iron window whose token lost its actor made glass stays destroyed, saved kept, the GMs asked to check; a linked twin leaving the ice leaves the Effect until the last goes", () => {
+    assert.deepEqual(out["walls:orphan"], { tokens: 1, kind: "window|glass", hp: 0, condition: "destroyed", bt: 2, broken: true, dead: true, saved: true, note: true });
+    assert.deepEqual(out.exit, { before: 1, oneLeft: 1, noneLeft: 0 });
 });

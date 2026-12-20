@@ -311,9 +311,14 @@ async function reconcileStructureWall(wall) {
     let current = tokens.find(fits) ?? null;
     const stale = tokens.filter((token) => token !== current);
     if (!current && stale.length) {
-        const old = stale[0].actor?.system?.attributes ?? {};
-        const taken = Math.max(0, (Number(old.hp?.max) || 0) - (Number(old.hp?.value) || 0));
-        const hp = Math.max(0, entry.stats.hp - taken);
+        // (Its old token's Hit Points when they can be read; else what the wall keeps — destroyed stays at 0 —, the GMs asked to check.)
+        const old = stale[0].actor?.system?.attributes?.hp;
+        let hp;
+        if (old && Number.isFinite(Number(old.max)) && Number.isFinite(Number(old.value))) hp = Math.max(0, entry.stats.hp - Math.max(0, Number(old.max) - Number(old.value)));
+        else {
+            hp = entry.data.condition === "destroyed" ? 0 : Number.isFinite(entry.data.hp) ? Math.min(entry.stats.hp, entry.data.hp) : entry.stats.hp;
+            await tellGM(wall, `its old token's Hit Points couldn't be read, so the new one has ${hp} of ${entry.stats.hp}; check them`);
+        }
         current = await ensureToken({ ...entry, token: null, data: { ...entry.data, hp } }).catch((error) => (console.warn(`${MODULE_ID} |`, error), null));
         if (!current || ![...(wall.parent?.tokens ?? [])].includes(current)) return tellGM(wall, "its token couldn't be remade for its new settings; the old one stays");
     }

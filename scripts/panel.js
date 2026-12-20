@@ -78,8 +78,7 @@ export class EnvironmentApp extends ApplicationV2 {
             fahrenheit: EnvironmentApp.#onFahrenheit,
             place: EnvironmentApp.#onPlace,
             structureCheck: EnvironmentApp.#onStructureCheck,
-            repair: EnvironmentApp.#onRepair,
-            shelterPage: EnvironmentApp.#onShelterPage
+            repair: EnvironmentApp.#onRepair
         }
     };
 
@@ -107,6 +106,16 @@ export class EnvironmentApp extends ApplicationV2 {
         return `${nav}<section class="pf2e-env-body">${body}</section>`;
     }
 
+    // The shelter list's page turned in place.
+    turnShelterPage(content, step) {
+        const label = content.querySelector("[data-env-page-label]");
+        const pages = Number(label?.dataset.pages) || 1;
+        this.shelterPage = Math.min(Math.max(0, this.shelterPage + step), pages - 1);
+        content.querySelectorAll("[data-env-page]").forEach((row) => (row.hidden = Number(row.dataset.envPage) !== this.shelterPage));
+        if (label) label.textContent = `Page ${this.shelterPage + 1} of ${pages}`;
+        content.querySelectorAll("[data-env-page-step]").forEach((button) => (button.disabled = Number(button.dataset.envPageStep) < 0 ? this.shelterPage === 0 : this.shelterPage >= pages - 1));
+    }
+
     _replaceHTML(result, content) {
         content.innerHTML = result;
         // (A weather's level changed: its placeholders the new level's numbers. Its reset: the numbers typed there cleared.)
@@ -115,6 +124,7 @@ export class EnvironmentApp extends ApplicationV2 {
             const defaults = levelDefaults(toggle, select.value);
             select.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.placeholder = defaults[input.dataset.envDefault] ?? (input.dataset.envDefault === "dc" ? "none" : "level's")));
         }));
+        content.querySelectorAll("[data-env-page-step]").forEach((button) => button.addEventListener("click", () => this.turnShelterPage(content, Number(button.dataset.envPageStep) || 0)));
         content.querySelectorAll("[data-env-shelter]").forEach((input) => input.addEventListener("change", () => this.shelterEdits.set(input.dataset.envShelter, input.checked)));
         content.querySelectorAll("[data-env-reset]").forEach((button) => button.addEventListener("click", () => button.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.value = ""))));
         content.querySelectorAll("select[name='disaster.key']").forEach((select) => select.addEventListener("change", () => {
@@ -141,14 +151,16 @@ export class EnvironmentApp extends ApplicationV2 {
         // (Forty a page; ticks kept as they're changed across pages, the others left as they were — suite review 12-20.)
         const sheltered = new Set(data.sheltered);
         const ticked = (id) => (this.shelterEdits.has(id) ? this.shelterEdits.get(id) : sheltered.has(id));
+        // (Every page in the form, one shown: turning a page changes nothing else typed in the window — suite review 12-20.)
         const pages = Math.max(1, Math.ceil(tokens.length / SHELTER_PAGE));
         this.shelterPage = Math.min(Math.max(0, this.shelterPage), pages - 1);
-        const preview = tokens.slice(this.shelterPage * SHELTER_PAGE, (this.shelterPage + 1) * SHELTER_PAGE).map((token) => {
+        const preview = tokens.map((token, index) => {
             const effect = creatureEffect(state, creatureOf(token, this.scene));
-            return `<li><label><input type="checkbox" data-env-shelter="${token.id}"${ticked(token.id) ? " checked" : ""}> ${escapeHTML(token.name)}</label> <span class="hint">${escapeHTML(effect ? effect.summary.join(" ") : "Unaffected.")}</span></li>`;
+            const page = Math.floor(index / SHELTER_PAGE);
+            return `<li data-env-page="${page}"${page === this.shelterPage ? "" : " hidden"}><label><input type="checkbox" data-env-shelter="${token.id}"${ticked(token.id) ? " checked" : ""}> ${escapeHTML(token.name)}</label> <span class="hint">${escapeHTML(effect ? effect.summary.join(" ") : "Unaffected.")}</span></li>`;
         }).join("");
         const count = tokens.filter((token) => ticked(token.id)).length;
-        const pager = pages > 1 ? `<div class="pf2e-env-row"><button type="button" data-action="shelterPage" data-step="-1"${this.shelterPage === 0 ? " disabled" : ""}>Previous</button> <span>Page ${this.shelterPage + 1} of ${pages}</span> <button type="button" data-action="shelterPage" data-step="1"${this.shelterPage >= pages - 1 ? " disabled" : ""}>Next</button></div>` : "";
+        const pager = pages > 1 ? `<div class="pf2e-env-row"><button type="button" data-env-page-step="-1"${this.shelterPage === 0 ? " disabled" : ""}>Previous</button> <span data-env-page-label data-pages="${pages}">Page ${this.shelterPage + 1} of ${pages}</span> <button type="button" data-env-page-step="1"${this.shelterPage >= pages - 1 ? " disabled" : ""}>Next</button></div>` : "";
         const now = sceneLook(state, visuals, new Set(looks.map((look) => look.key)));
         const order = LOOK_ORDER.map((toggle) => WEATHER[toggle]?.label.toLowerCase()).filter(Boolean).join(", ");
         return `<fieldset class="pf2e-env-toggle ${visuals.on ? "on" : ""}"><legend><label><input type="checkbox" name="visuals.on"${visuals.on ? " checked" : ""}> Show the weather on the scene</label></legend>
@@ -267,11 +279,6 @@ export class EnvironmentApp extends ApplicationV2 {
         // (A new journey: fatigue counts afresh.)
         if (values.travel?.on && !before.state?.travel?.on) await this.scene.setFlag(MODULE_ID, "environment", { ...sceneData(this.scene), fatigued: [] });
         ui.notifications.info(`${this.scene.name}: the weather is set.`);
-        this.render();
-    }
-
-    static #onShelterPage(event, target) {
-        this.shelterPage += Number(target.dataset.step) || 0;
         this.render();
     }
 

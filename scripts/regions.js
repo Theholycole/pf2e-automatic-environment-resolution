@@ -164,11 +164,10 @@ export async function regionEvent(region, behavior, event) {
             if (hazard?.when === "enter") await hazardHit(token, rules);
             return;
         }
-        case "tokenExit": {
-            const held = insideEffects(token.actor, region.uuid);
-            if (held.length) await token.actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));
+        // (Out: its Effect off — unless a linked twin of it is still inside and qualifies. Suite review 12-20.)
+        case "tokenExit":
+            await reconcileInside(token, region, { inside: false });
             return;
-        }
         case "tokenTurnStart":
             if (hazard?.when === "turn" && !aloft) await hazardHit(token, rules);
             return;
