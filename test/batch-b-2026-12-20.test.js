@@ -1,4 +1,4 @@
-// Suite review 12-20, batch B (Environment): the clock's damage and travel fatigue. The handlers run against simulated documents in
+// Suite review 12-20, batch B (Environment): the clock's damage, travel fatigue, the wind on fliers, breathing. The handlers run against simulated documents in
 // test/support/batch-b-run.mjs, a process of its own; these read what it found.
 
 import test from "node:test";
@@ -16,7 +16,7 @@ test("the clock: one minute of light ash one hit; two updates at once still one;
 
 test("a jump past the GM's hour: every hit counted and left for the GM, lightning too", () => {
     assert.deepEqual(out.jump, { hp: 50, title: "Hot volcanic ash (120 times)", applied: false, note: "120 minutes passed at once: the GM applies it." });
-    assert.deepEqual(out.lightningJump, { hp: 50, cards: 1, title: "Severe thunderstorm: lightning strikes A (120 times)", applied: false });
+    assert.deepEqual(out.lightningJump, { hp: 50, cards: 1, title: "Severe thunderstorm: lightning strikes (120 times)", applied: false });
 });
 
 test("a card whose post fails stays pending with the clock moved on, and goes out at the next tick", () => {
@@ -25,4 +25,41 @@ test("a card whose post fails stays pending with the clock moved on, and goes ou
 
 test("travel fatigue once a journey: not again at later ticks, not back once removed; a new journey can", () => {
     assert.deepEqual(out.journey, { first: ["fatigued"], removed: [], newJourney: ["fatigued"], ledger: 1 });
+});
+
+test("Astra's hold on 4113169: the GMs' card vetoed, thrown or its record vetoed, then retried — each creature hit once; a token given another creature skipped", () => {
+    for (const mode of ["normal", "nullHidden", "throwHidden", "removeVeto"]) assert.deepEqual(out[`retry:${mode}`], { hp: [40, 40], pending: 0, cards: 2 }, mode);
+    assert.deepEqual(out["retry:swap"], { hp: [50, 50, 40], pending: 0, cards: 1 });
+});
+
+test("lightning with a save: each strike its own card and save, no creature's name left in the scene's flags", () => {
+    assert.deepEqual(out.stormSaves, { titles: ["Severe thunderstorm: lightning strikes (1 of 2)", "Severe thunderstorm: lightning strikes (2 of 2)"], rows: [1, 1], applied: [true, false], degrees: ["criticalSuccess", null], pendingNames: false });
+});
+
+test("travel fatigue by actor: a linked PC's new token not fatigued again; two unlinked copies each fatigued", () => {
+    assert.deepEqual(out.replacedToken.conditions, []);
+    assert.equal(out.replacedToken.ledger.length, 1);
+    assert.deepEqual(out.replacedToken.unlinked, [["fatigued"], ["fatigued"]]);
+});
+
+test("the wind on a flier: blown once — a critical failure by Apply or at the turn's end, a failure at the turn's end after Apply; not on a success, no roll, or immune", () => {
+    assert.deepEqual(out.wind.critApply, { card: true, atRoll: 0, afterApply: 1, total: 1 });
+    assert.deepEqual(out.wind.critNoApply, { card: true, atRoll: 0, afterApply: 0, total: 1 });
+    assert.deepEqual(out.wind.failApply, { card: true, atRoll: 0, afterApply: 0, total: 1 });
+    assert.equal(out.wind.success.total, 0);
+    assert.equal(out.wind.noRoll.total, 0);
+    assert.deepEqual(out.wind.immune, { card: false, pushes: 0 });
+});
+
+test("breathing water only from what works on it now; a windstorm's miss on a critical hit costs no air, a real one does", () => {
+    assert.deepEqual(out.breathing, { spellKnown: false, potion: false, effect: true, expired: false, airAfterCritical: { windstorm: 4, calm: 3 } });
+});
+
+test("a linked actor's weather is its active-scene token's: a token on a clear or underwater scene the GM looks at changes nothing", () => {
+    assert.deepEqual(out.linkedScenes, { first: ["Environment: Thick fog"], afterPreview: ["Environment: Thick fog"], activeClear: [] });
+});
+
+test("upper floors and ice: a walker with a fly Speed up high isn't flying; ice under a flier gives nothing, under a walker off-guard; sure-footed since, gone; landing, given; region or token gone, cleared", () => {
+    assert.deepEqual(out.upperFloor, { walker: false, flier: true, noAction: true });
+    assert.deepEqual(out.ice, { painted: { walker: ["terrainOffGuard"], flier: [] }, later: { walker: [], flier: ["terrainOffGuard"] }, removed: { walker: [], flier: [] }, tokenGone: [] });
 });

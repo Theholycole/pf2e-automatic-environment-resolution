@@ -66,6 +66,17 @@ function sensesOf(actor) {
 // (Its own abilities' names: Snow Vision, Water Breathing and the like are actions or features on NPCs, effects on PCs.)
 const namesOf = (actor) => [...(actor?.items ?? [])].map((item) => String(item.name ?? "").toLowerCase());
 const slugsOf = (actor) => [...(actor?.items ?? [])].map((item) => item.slug ?? item.system?.slug ?? "");
+// (What it breathes by, from what's working on it now: its features, actions and feats, its unexpired Effects and conditions, its worn
+// gear — not a spell it knows or a potion it carries. Suite review 12-20.)
+const DORMANT = new Set(["spell", "spellcastingEntry", "consumable", "treasure", "backpack", "ammo"]);
+const workingItems = (actor) => [...(actor?.items ?? [])].filter((item) => {
+    if (DORMANT.has(item.type)) return false;
+    if (item.type === "effect" || item.type === "condition") return !(item.isExpired ?? item.system?.expired);
+    if (item.isOfType?.("physical") || ["equipment", "weapon", "armor", "shield"].includes(item.type)) return Boolean(item.isEquipped ?? item.system?.equipped?.inSlot) && item.isInvested !== false;
+    return true;
+});
+export const BREATHING = /water breathing|water-breathing|amphibious/;
+const breathesWaterBy = (actor) => workingItems(actor).some((item) => BREATHING.test(String(item.name ?? "").toLowerCase()) || BREATHING.test(item.slug ?? item.system?.slug ?? ""));
 
 // (2026-10-25, with the item module's session, on the user's word to it: items that protect from the temperature.) Its protections, in
 // the core's shape [{ counts: { felt key: the key it counts as }, fatigueHours?, source }]: from its Effects that haven't run out (a
@@ -127,9 +138,10 @@ export function creatureOf(token, scene = token?.parent) {
         traits,
         senses: sensesOf(actor),
         speeds: { fly: speedOf(actor, "fly"), swim: speedOf(actor, "swim"), burrow: speedOf(actor, "burrow"), climb: speedOf(actor, "climb") },
-        // (Foundry 14: a flier's movement action is "fly"; PF2e keeps a walker's elevation at the ground.)
-        flying: speedOf(actor, "fly") > 0 && ((token.document ?? token).movementAction === "fly" || Number((token.document ?? token).elevation) > 0),
-        breathesWater: traits.includes("aquatic") || traits.includes("amphibious") || names.some((name) => /water breathing|amphibious/.test(name)) || slugs.some((slug) => /water-breathing/.test(slug)),
+        // (Foundry 14: a flier's movement action is "fly" — a walker on an upper floor is high up but on its ground. Elevation only where
+        // there's no movement action to read. Suite review 12-20.)
+        flying: speedOf(actor, "fly") > 0 && (typeof (token.document ?? token).movementAction === "string" ? (token.document ?? token).movementAction === "fly" : Number((token.document ?? token).elevation) > 0),
+        breathesWater: traits.includes("aquatic") || traits.includes("amphibious") || breathesWaterBy(actor),
         noBreath: names.some((name) => /doesn't need to breathe|does not breathe|no breath/.test(name)) || (traits.includes("construct") && !traits.includes("eidolon")) || traits.includes("undead"),
         snowVision: names.some((name) => /snow vision/.test(name)),
         gear: {

@@ -7,6 +7,7 @@
 import { MODULE_ID, isActiveGM } from "./foundry.js";
 import { BREATH } from "../../pf2e-resolution-core/src/environment/catalog.js";
 import { postCard } from "./cards.js";
+import { attackVerdict } from "./attacks.js";
 
 const UNCONSCIOUS = "Compendium.pf2e.conditionitems.Item.fBnFDH2MTzgFijKf";
 const airOf = (actor) => (actor?.itemTypes?.effect ?? []).find((effect) => effect.flags?.[MODULE_ID]?.air) ?? null;
@@ -23,7 +24,8 @@ export async function onBreathMessage(message) {
     const spell = message.flags?.pf2e?.origin?.type === "spell" && message.flags?.pf2e?.casting;
     if (actor && airOf(actor) && (["attack-roll", "spell-attack-roll"].includes(context?.type) || spell)) strained.add(actor.uuid);
     if (actor && spell && airOf(actor) && !(message.item?.system?.traits?.value ?? []).includes("subtle")) await outOfAir(actor, `${actor.name} spoke to cast ${message.item?.name ?? "a spell"}`);
-    if (["attack-roll", "spell-attack-roll"].includes(context?.type) && context.outcome === "criticalSuccess" && context.target?.actor) {
+    // (A critical hit the weather turned into a miss — a windstorm, a failed flat check — costs nothing: scripts/attacks.js's verdict.)
+    if (["attack-roll", "spell-attack-roll"].includes(context?.type) && context.outcome === "criticalSuccess" && context.target?.actor && !(await attackVerdict(message)).missed) {
         const target = await fromUuid(context.target.actor).catch(() => null);
         if (airOf(target)) await loseAir(target, 1);
     }

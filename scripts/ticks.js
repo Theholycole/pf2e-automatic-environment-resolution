@@ -9,7 +9,7 @@ import { clockDamage, fatigueHours, lightningChances, turnStartDamage } from "..
 import { categoryDice, levelOf } from "../../pf2e-resolution-core/src/environment/catalog.js";
 import { effectiveWeather, ignoresWeather } from "../../pf2e-resolution-core/src/environment/weather.js";
 import { disasterCard } from "../../pf2e-resolution-core/src/environment/disasters.js";
-import { applyCard, cardOf, hitTokens, postCard } from "./cards.js";
+import { applyCard, cardOf, cardRecipients, changeCard, hitTokens, postCard, postDelivery, rollCardDamage } from "./cards.js";
 import { syncToken } from "./sync.js";
 import { breathTurnEnd } from "./breath.js";
 import { pushToken } from "./movement.js";
@@ -53,7 +53,8 @@ async function turnStart(combat, combatant, round) {
             title: `${wind.label}: Maneuver in Flight`,
             check: { statistic: "acrobatics", dc: weather.wind.flightDC, basic: false },
             damage: [],
-            degrees: { criticalSuccess: {}, success: {}, failure: {}, criticalFailure: {} },
+            // (A critical failure blown at once, by the GM's Apply; a failure at the turn's end — scripts/ticks.js turnEnd.)
+            degrees: { criticalSuccess: {}, success: {}, failure: {}, criticalFailure: { pushed: { feet: weather.wind.blownFeet, direction: weather.wind.direction } } },
             wind: { combatantId: combatant.id, round, feet: weather.wind.blownFeet, direction: weather.wind.direction },
             notes: [`It must succeed at a Maneuver in Flight this turn, or be blown ${weather.wind.blownFeet} feet ${weather.wind.direction} at its end (at once on a critical failure). Flying is ${wind.flying === 3 ? "greater " : ""}difficult terrain.`]
         }, [token]);
@@ -70,14 +71,22 @@ async function turnEnd(combat, combatant, round) {
     const weather = effectiveWeather(state);
     const creature = creatureOf(token, scene);
     if (weather.current && !creature.flying) await pushToken(token, weather.current.feet, weather.current.direction);
-    // (The wind's card for this turn: no success, and still aloft — blown away.)
+    // (The wind's card for this turn, still aloft: blown once — a failure now, a critical failure now unless the GM's Apply blew it already.
+    // No roll on it: not blown, the GM told. Suite review 12-20.)
     const card = game.messages.contents.findLast((message) => cardOf(message)?.wind?.combatantId === combatant.id && cardOf(message).wind.round === round);
     const wind = cardOf(card);
-    if (wind && creature.flying && !ignoresWeather(creature, "wind-movement") && !["success", "criticalSuccess"].includes(wind.targets[0]?.degree) && !wind.targets[0]?.applied) {
-        const moved = await pushToken(token, wind.wind.feet, wind.wind.direction);
-        await card.update({ [`flags.${MODULE_ID}.card.targets`]: wind.targets.map((target) => ({ ...target, applied: true })) });
-        await noteToGM(`<p>${escapeHTML(token.name)} ${moved ? `is blown ${wind.wind.feet} feet ${wind.wind.direction}` : `would be blown ${wind.wind.feet} feet ${wind.wind.direction}, but something stops it`}.</p>`, { title: "Wind" });
+    const row = wind?.targets[0];
+    if (!wind || wind.wind.blown || !row || !creature.flying || ignoresWeather(creature, "wind-movement")) return;
+    if (!row.degree) {
+        await noteToGM(`<p>${escapeHTML(token.name)} rolled no Maneuver in Flight this turn, so the wind hasn't moved it; blow it ${wind.wind.feet} feet ${wind.wind.direction} by hand if it failed.</p>`, { title: "Wind" });
+        return;
     }
+    const blow = row.degree === "failure" || (row.degree === "criticalFailure" && !row.applied);
+    if (!blow) return;
+    const claimed = await changeCard(card, (state) => (state.wind.blown ? null : { ...state, wind: { ...state.wind, blown: true }, targets: state.targets.map((target) => ({ ...target, applied: true, claim: null })) }));
+    if (!claimed) return;
+    const moved = await pushToken(token, wind.wind.feet, wind.wind.direction);
+    await noteToGM(`<p>${escapeHTML(token.name)} ${moved ? `is blown ${wind.wind.feet} feet ${wind.wind.direction}` : `would be blown ${wind.wind.feet} feet ${wind.wind.direction}, but something stops it`}.</p>`, { title: "Wind" });
 }
 
 // The world clock moved: each scene in play (the active one, the fight's) with weather or a buried creature ticks from where it last did.
@@ -100,81 +109,120 @@ export function tickScene(scene, now) {
     return next;
 }
 
-// What the clock brought is worked out, then written with the clock in one update as the scene's pending cards (the creatures by uuid);
-// each card is posted, and taken off the list once it's out. A post that fails stays on it, and goes out at the next tick. A jump longer
-// than the GM's setting ("askAfter") leaves every card — lightning's too — for the GM to apply.
+// What the clock brought is worked out — its damage rolled, its creatures bound by token and actor, split into the public card and the
+// GMs' — and written with the clock in one update as the scene's pending deliveries. Each card goes out under a delivery id, recorded on
+// the scene once it's out; one already out (found by that id) isn't posted again, one that failed goes out at the next tick. Applying is
+// done once all its cards are out (applying twice does nothing more), then the delivery leaves the list. A jump longer than the GM's
+// setting ("askAfter") leaves every card — lightning's too — for the GM to apply. Suite review 12-20.
 async function tickSceneNow(scene, now) {
     if (quiet(scene)) return;
     const data = sceneData(scene);
     const from = data.clock ?? now;
-    const pending = [...data.pending];
-    if (now > from) pending.push(...dueCards(scene, data, from, now));
-    await scene.setFlag(MODULE_ID, FLAG, { ...data, clock: Math.max(now, from), pending });
+    if (now > from) {
+        const pending = [...data.pending, ...(await dueDeliveries(scene, data, from, now))];
+        await scene.setFlag(MODULE_ID, FLAG, { ...data, clock: now, pending });
+        if (sceneData(scene).clock !== now) return;
+    }
     await postPending(scene);
     if (now > from) await travelFatigue(scene, sceneState(scene), now);
 }
 
-function dueCards(scene, data, from, now) {
+async function dueDeliveries(scene, data, from, now) {
     const state = sceneState(scene);
     const long = now - from > Number(game.settings.get(MODULE_ID, "askAfter") || 3600);
     const notes = long ? [`${Math.round((now - from) / 60)} minutes passed at once: the GM applies it.`] : [];
-    const uuid = (token) => (token.document ?? token).uuid;
     // (Hits of a kind grouped: one card each, its damage rolled once for all the creatures it hits — each hit its own roll and its own
     // application, so a resistance counts against every one.)
     const groups = new Map();
     const add = (key, hit, token) => {
         if (!groups.has(key)) groups.set(key, { ...hit, tokens: [] });
-        groups.get(key).tokens.push(uuid(token));
+        groups.get(key).tokens.push(token);
     };
-    const cards = [];
+    const due = [];
+    const deliver = async (card, tokens, apply) => {
+        const { shown, secret } = cardRecipients(tokens);
+        const bind = (list) => list.map((token) => ({ tokenUuid: (token.document ?? token).uuid, actorUuid: token.actor.uuid }));
+        const parts = [...(shown.length ? [{ key: "public", recipients: bind(shown), messageId: null }] : []), ...(secret.length ? [{ key: "secret", recipients: bind(secret), messageId: null }] : [])];
+        // (Its id: the scene, the clock and its place in this tick — the same for no other delivery.)
+        if (parts.length) due.push({ id: `${scene.uuid ?? scene.id}@${now}#${due.length}`, card, rolled: await rollCardDamage(card), apply, parts });
+    };
+    const strikes = [];
     for (const token of livingTokens(scene)) {
         const creature = creatureOf(token, scene);
         for (const hit of clockDamage(state, creature, { from, to: now, since: data.since })) add(`${hit.label}|${hit.category}|${hit.type}|${hit.count}`, hit, token);
         for (const chance of lightningChances(state, creature, { from, to: now, since: data.since })) {
-            let strikes = 0;
-            for (let minute = 0; minute < chance.count; minute++) if (Math.floor(Math.random() * chance.chance) === 0) strikes++;
-            if (!strikes) continue;
-            const card = disasterCard("lightning", { category: chance.category, ...(chance.dc ? { save: true, dc: chance.dc } : {}) });
-            cards.push({
-                card: { ...card, title: `${chance.label}: lightning strikes ${token.name}${strikes > 1 ? ` (${strikes} times)` : ""}`, damage: repeat(card.damage, strikes), perHit: strikes > 1, notes: [...(card.notes ?? []), ...notes] },
-                tokens: [uuid(token)],
-                apply: !card.check && !long
-            });
+            let count = 0;
+            for (let minute = 0; minute < chance.count; minute++) if (Math.floor(Math.random() * chance.chance) === 0) count++;
+            if (count) strikes.push({ token, chance, count });
         }
     }
     for (const { token, hits } of burialHits(scene, from, now)) for (const hit of hits) add(`${hit.label}|${hit.category}|${hit.type}|${hit.count}|${token.id}`, hit, token);
-    for (const group of [...groups.values()].reverse()) cards.unshift({
-        card: {
-            key: "clock",
-            title: `${group.label}${group.count > 1 ? ` (${group.count} times)` : ""}`,
-            check: null,
-            damage: repeat([{ formula: categoryDice(group.category), type: group.type }], group.count),
-            perHit: group.count > 1,
-            automatic: { damage: 1 },
-            notes
-        },
-        tokens: group.tokens,
-        apply: !long
-    });
-    return cards;
+    for (const group of groups.values()) await deliver({
+        key: "clock",
+        title: `${group.label}${group.count > 1 ? ` (${group.count} times)` : ""}`,
+        check: null,
+        damage: repeat([{ formula: categoryDice(group.category), type: group.type }], group.count),
+        perHit: group.count > 1,
+        automatic: { damage: 1 },
+        notes
+    }, group.tokens, !long);
+    // (Lightning: with a save, each strike a card of its own, its own save; without, the strikes one card, each hit applied on its own.
+    // The title names no creature — the scene's flags hold it until it's out.)
+    for (const { token, chance, count } of strikes) {
+        const card = disasterCard("lightning", { category: chance.category, ...(chance.dc ? { save: true, dc: chance.dc } : {}) });
+        if (card.check) for (let strike = 1; strike <= count; strike++) await deliver({ ...card, title: `${chance.label}: lightning strikes${count > 1 ? ` (${strike} of ${count})` : ""}`, notes: [...(card.notes ?? []), ...notes] }, [token], false);
+        else await deliver({ ...card, title: `${chance.label}: lightning strikes${count > 1 ? ` (${count} times)` : ""}`, damage: repeat(card.damage, count), perHit: count > 1, notes: [...(card.notes ?? []), ...notes] }, [token], !long);
+    }
+    return due;
 }
 const repeat = (parts, times) => Array.from({ length: Math.max(1, times) }, () => parts).flat();
 
+const deliveryKey = (entry, part) => `${entry.id}:${part.key}`;
+const findDelivery = (key) => [...(game.messages?.values?.() ?? game.messages?.contents ?? [])].find((message) => message?.flags?.[MODULE_ID]?.delivery === key) ?? null;
+
+// (A delivery's part recorded as out — or as having no one left to go to: "none".)
+async function recordPart(scene, id, key, messageId) {
+    const pending = sceneData(scene).pending.map((entry) => (entry.id === id ? { ...entry, parts: entry.parts.map((part) => (part.key === key ? { ...part, messageId } : part)) } : entry));
+    await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending });
+    return sceneData(scene).pending.find((entry) => entry.id === id)?.parts.find((part) => part.key === key)?.messageId === messageId;
+}
+
 async function postPending(scene) {
-    for (const entry of [...sceneData(scene).pending]) {
-        const tokens = (await Promise.all(entry.tokens.map((uuid) => fromUuid(uuid).catch(() => null)))).filter((token) => token?.actor).map((token) => token.object ?? token);
-        let posted = null;
-        try {
-            posted = tokens.length ? await postCard(entry.card, tokens, { all: true }) : [];
-        } catch (error) {
-            console.warn(`${MODULE_ID} | ${entry.card.title} couldn't be posted; it goes out at the next tick.`, error);
-            return;
+    for (const { id } of [...sceneData(scene).pending]) {
+        let entry = sceneData(scene).pending.find((other) => other.id === id);
+        if (!entry) continue;
+        for (const part of entry.parts) {
+            if (part.messageId) continue;
+            let message = findDelivery(deliveryKey(entry, part));
+            if (!message) {
+                // (Each creature as it was when the clock brought it: a token now carrying another creature, or gone, left out — the GMs told.)
+                const tokens = [];
+                const stale = [];
+                for (const recipient of part.recipients) {
+                    const token = await fromUuid(recipient.tokenUuid).catch(() => null);
+                    if (token?.actor && token.actor.uuid === recipient.actorUuid) tokens.push(token.object ?? token);
+                    else stale.push(token?.name ?? "a creature no longer there");
+                }
+                if (stale.length) await noteToGM(`<p>${escapeHTML(entry.card.title)}: not for ${stale.map(escapeHTML).join(", ")} — gone or another creature since it came due.</p>`, { title: entry.card.title }).catch(() => null);
+                if (tokens.length) {
+                    try {
+                        message = await postDelivery(entry.card, tokens, entry.rolled, { secret: part.key === "secret", delivery: deliveryKey(entry, part) });
+                    } catch (error) {
+                        console.warn(`${MODULE_ID} | ${entry.card.title} couldn't be posted; it goes out at the next tick.`, error);
+                        return;
+                    }
+                    if (!message) return;
+                }
+            }
+            if (!(await recordPart(scene, id, part.key, message?.id ?? "none"))) return;
         }
-        if (tokens.length && !posted?.length) return;
-        const left = sceneData(scene).pending;
-        const at = left.findIndex((other) => JSON.stringify(other) === JSON.stringify(entry));
-        await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending: left.filter((_, index) => index !== at) });
-        if (entry.apply) for (const message of posted) await applyCard(message);
+        entry = sceneData(scene).pending.find((other) => other.id === id);
+        if (entry.apply) for (const part of entry.parts) {
+            const message = part.messageId === "none" ? null : game.messages.get(part.messageId);
+            if (message) await applyCard(message);
+        }
+        await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending: sceneData(scene).pending.filter((other) => other.id !== id) });
+        if (sceneData(scene).pending.some((other) => other.id === id)) return;
     }
 }
 
@@ -186,11 +234,12 @@ async function travelFatigue(scene, state, now) {
     const hours = (now - state.travel.since) / 3600;
     const fresh = [];
     for (const token of livingTokens(scene)) {
-        if (token.actor.type !== "character" || done.has(token.id)) continue;
+        // (By its actor — a linked PC's new token is still the same PC; unlinked copies each their own. Suite review 12-20.)
+        if (token.actor.type !== "character" || done.has(token.actor.uuid)) continue;
         if (hours < fatigueHours(state, creatureOf(token, scene))) continue;
         await token.actor.increaseCondition?.("fatigued");
         fresh.push(token);
-        done.add(token.id);
+        done.add(token.actor.uuid);
     }
     if (!fresh.length) return;
     await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), fatigued: [...done] });

@@ -33,8 +33,20 @@ const fresh = (message) => game.messages?.get?.(message?.id) ?? message;
 // was private). bind: what each creature must still be for its save to stand — { suffocating: effect id } (scripts/breath.js).
 // (Suite review 12-20: a creature the GM has hidden goes on a card of its own, whispered to the GMs; a linked actor's second token is the
 // same creature and gets no second row; each row keeps its token, scene and actor, checked again at its roll and at Apply.)
-// (all: every card it made — the public one and the GMs' — rather than the first.)
-export async function postCard(card, tokens, { speaker = "Environment", whisper = false, all = false } = {}) {
+export async function postCard(card, tokens, { speaker = "Environment", whisper = false } = {}) {
+    const { shown, secret } = cardRecipients(tokens, whisper);
+    const rolled = await rollCardDamage(card);
+    let made = null;
+    if (shown.length || !secret.length) made = await postDelivery(card, shown, rolled, { speaker });
+    if (secret.length) {
+        const quiet = await postDelivery(card, secret, rolled, { speaker, secret: true });
+        made ??= quiet;
+    }
+    return made;
+}
+
+// The creatures a card is for: a linked actor's second token left out; those the GM has hidden on a card of their own for the GMs.
+export function cardRecipients(tokens, whisper = false) {
     const seen = new Set();
     const creatures = tokens.filter((token) => {
         const doc = token?.document ?? token;
@@ -45,25 +57,22 @@ export async function postCard(card, tokens, { speaker = "Environment", whisper 
         seen.add(token.actor.uuid);
         return true;
     });
-    const secret = whisper ? creatures : creatures.filter(hiddenOf);
-    const shown = whisper ? [] : creatures.filter((token) => !hiddenOf(token));
-    // (Its damage rolled once, the same on both cards.)
+    return { secret: whisper ? creatures : creatures.filter(hiddenOf), shown: whisper ? [] : creatures.filter((token) => !hiddenOf(token)) };
+}
+
+// Its damage, rolled once — the same on the public card and the GMs'.
+export async function rollCardDamage(card) {
     const rolled = [];
     for (const part of card.damage ?? []) {
         const roll = await new Roll(part.formula).evaluate();
         rolled.push({ formula: part.formula, type: part.type, total: roll.total, dice: roll.dice.flatMap((die) => die.results.map((result) => result.result)) });
     }
-    let made = null;
-    if (shown.length || !secret.length) made = await postOne(card, shown, rolled, { speaker, whisper: null });
-    if (secret.length) {
-        const quiet = await postOne(card, secret, rolled, { speaker, whisper: gmIds() });
-        if (all) return [made, quiet].filter(Boolean);
-        made ??= quiet;
-    }
-    return all ? [made].filter(Boolean) : made;
+    return rolled;
 }
 
-async function postOne(card, tokens, rolled, { speaker, whisper }) {
+// One card's message. secret: the GMs' only. delivery: an id the clock finds it by again (scripts/ticks.js).
+export async function postDelivery(card, tokens, rolled, { speaker = "Environment", secret = false, delivery = null } = {}) {
+    const whisper = secret ? gmIds() : null;
     const state = {
         ...card,
         rolled,
@@ -73,7 +82,7 @@ async function postOne(card, tokens, rolled, { speaker, whisper }) {
             return { id: `t${index}`, tokenUuid: doc.uuid, actorUuid: token.actor.uuid, sceneId: doc.parent?.id ?? null, name: token.name ?? doc.name, degree: card.check ? null : "automatic", total: null, applied: false };
         })
     };
-    return ChatMessage.create({ content: cardHTML(state), speaker: { alias: speaker }, ...(whisper ? { whisper } : {}), flags: { [MODULE_ID]: { [CARD]: state } } });
+    return ChatMessage.create({ content: cardHTML(state), speaker: { alias: speaker }, ...(whisper ? { whisper } : {}), flags: { [MODULE_ID]: { [CARD]: state, ...(delivery ? { delivery } : {}) } } });
 }
 
 export function cardHTML(state) {
@@ -215,6 +224,16 @@ async function writeCard(message, next) {
     }
     const written = await message.update({ content: cardHTML(state), [`flags.${MODULE_ID}.${CARD}`]: state, ...(whisper ? { whisper } : {}) });
     return written ? state : null;
+}
+
+// A change to a card from elsewhere in the module (the wind's push at a turn's end), in the card's queue on its fresh state: mutate(state)
+// gives the next state, or null to leave it.
+export function changeCard(message, mutate) {
+    return serially(message.id, async () => {
+        const state = cardOf(fresh(message));
+        const next = state ? mutate(state) : null;
+        return next ? writeCard(fresh(message), next) : null;
+    });
 }
 
 // Apply on the active GM's client: asked of it in chat from another GM's. { settle: { targetId, how } }: an uncertain row marked done, or

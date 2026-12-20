@@ -127,4 +127,162 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
     await tickScene(s, 36018 + 36000);
     out.journey = { first, removed, newJourney: [...p.actor.conditions], ledger: sceneData(s).fatigued.length };
 }
+
+// Astra's hold on 4113169 (fix/test/support/retry.mjs): the hidden creature's card vetoed or thrown, the record of a post vetoed, a token
+// given another creature before the retry; two lightning strikes with a save; a PC's token replaced on the same journey.
+{
+    const roll = (m, id, outcome) => onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 40 }] });
+    const random = Math.random;
+    Math.random = () => 0.9;
+    for (const mode of ["normal", "nullHidden", "throwHidden", "removeVeto", "swap"]) {
+        const s = scene({ ash: { level: "light", chance: 1000 } }), a = token(s), b = token(s, "B"), create = ChatMessage.create, save = s.setFlag, warn = console.warn;
+        b.hidden = true;
+        let writes = 0;
+        s.setFlag = async function (...args) { if (++writes === 2 && mode === "removeVeto") return null; return save.apply(this, args); };
+        ChatMessage.create = async function (data) {
+            if (mode === "swap" || (mode === "nullHidden" && data.whisper?.length)) return null;
+            if (mode === "throwHidden" && data.whisper?.length) throw Error("blocked");
+            return create(data);
+        };
+        console.warn = () => {};
+        await tickScene(s, 60);
+        ChatMessage.create = create; s.setFlag = save; console.warn = warn;
+        const original = a.actor;
+        if (mode === "swap") a.actor = token(scene(), "Replacement").actor;
+        await tickScene(s, 66);
+        for (const m of clockCards(s)) await applyCard(m);
+        out[`retry:${mode}`] = { hp: mode === "swap" ? [original.hp, a.actor.hp, b.actor.hp] : [a.actor.hp, b.actor.hp], pending: sceneData(s).pending.length, cards: clockCards(s).length };
+    }
+    {
+        const s = scene({ thunderstorm: { level: "severe", chance: 1, dc: 24 } }), a = token(s);
+        await tickScene(s, 120);
+        const cards = [...messages.values()].filter((m) => cardOf(m)?.targets.some((row) => row.tokenUuid === a.uuid));
+        await roll(cards[0], "t0", "criticalSuccess");
+        for (const m of cards) await applyCard(m);
+        out.stormSaves = { titles: cards.map((m) => cardOf(m).title), rows: cards.map((m) => cardOf(m).targets.length), applied: cards.map((m) => cardOf(m).targets[0].applied), degrees: cards.map((m) => cardOf(m).targets[0].degree), pendingNames: JSON.stringify(s.flags).includes('"A"') };
+    }
+    Math.random = random;
+    {
+        const s = scene({ temperature: "normal", travel: { on: true, since: 0 } }), a = token(s);
+        await tickScene(s, 36000);
+        await a.actor.decreaseCondition("fatigued");
+        s.tokens = [];
+        token(s).actor = a.actor;
+        await tickScene(s, 36006);
+        const twin = scene({ temperature: "normal", travel: { on: true, since: 0 } }), u1 = token(twin, "Copy", { linked: false }), u2 = token(twin, "Copy", { linked: false });
+        await tickScene(twin, 36000);
+        out.replacedToken = { conditions: a.actor.conditions, ledger: sceneData(s).fatigued, unlinked: [u1.actor.conditions, u2.actor.conditions] };
+    }
+}
+// Spec 3: the wind on a flier — a critical failure blown by Apply and not again at the turn's end, or at the turn's end without Apply; a
+// failure at the turn's end even after Apply; a success, no roll and a creature the wind doesn't touch not blown.
+{
+    const { onTurnStart, onTurnEnd } = await get("ticks");
+    Object.defineProperty(messages, "contents", { get: () => [...messages.values()], configurable: true });
+    let pushes = 0;
+    game.modules.set("pf2e-resolution-core", { active: true, api: { forcedMovement: { forcedMove: async () => { pushes++; return { moved: true }; } } } });
+    const run = async (outcome, { apply = false, immune = false } = {}) => {
+        const storm = scene({ wind: { level: "windstorm" } });
+        storm.grid = { size: 100, distance: 5 };
+        const flier = token(storm, "Flier");
+        flier.movementAction = "fly"; flier.actor.system.movement = { speeds: { fly: { value: 20 } } }; flier._source = { x: 500, y: 200 }; flier.width = flier.height = 1;
+        if (immune) flier.actor.itemTypes.effect.push({ type: "effect", name: "Wind immune", flags: { [MODULE]: { weatherIgnores: { ignores: ["wind-movement"] } } } });
+        const turn = { id: `turn-${outcome}-${apply}-${immune}`, token: flier }, combat = { round: 1 };
+        const before = pushes, count = messages.size;
+        await onTurnStart(turn, combat);
+        const card = [...messages.values()].slice(count).find((m) => cardOf(m)?.wind);
+        if (!card) return { card: false, pushes: pushes - before };
+        if (outcome) await roll(card, "t0", outcome);
+        const atRoll = pushes - before;
+        if (apply) await applyCard(card);
+        const afterApply = pushes - before;
+        await onTurnEnd(turn, combat);
+        return { card: true, atRoll, afterApply, total: pushes - before };
+    };
+    const roll = (m, id, outcome) => onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 10 }] });
+    out.wind = {
+        critApply: await run("criticalFailure", { apply: true }),
+        critNoApply: await run("criticalFailure"),
+        failApply: await run("failure", { apply: true }),
+        success: await run("success", { apply: true }),
+        noRoll: await run(null),
+        immune: await run("criticalFailure", { immune: true })
+    };
+}
+// Spec 4: a known spell or a carried potion doesn't let it breathe water; an unexpired Effect does, an expired one doesn't. A windstorm's
+// "miss" on a critical hit costs no air; a genuine critical hit does.
+{
+    const { creatureOf } = await get("foundry");
+    const { onBreathMessage } = await get("breath");
+    const under = scene({ underwater: { level: "clear" } }), u = token(under);
+    const breathes = (items) => { u.actor.items = items; return creatureOf(u).breathesWater; };
+    out.breathing = {
+        spellKnown: breathes([{ type: "spell", name: "Water Breathing", slug: "water-breathing" }]),
+        potion: breathes([{ type: "consumable", name: "Potion of Water Breathing", slug: "potion-of-water-breathing" }]),
+        effect: breathes([{ type: "effect", name: "Spell Effect: Water Breathing", slug: "spell-effect-water-breathing" }]),
+        expired: breathes([{ type: "effect", name: "Spell Effect: Water Breathing", slug: "spell-effect-water-breathing", isExpired: true }])
+    };
+    const air = {};
+    for (const [mode, level] of [["windstorm", "windstorm"], ["calm", null]]) {
+        const storm = scene(level ? { wind: { level } } : {}), att = token(storm, "Archer"), tar = token(storm, "Diver");
+        const effect = doc({ flags: { [MODULE]: { air: true } }, system: { badge: { value: 4 } } });
+        tar.actor.itemTypes.effect.push(effect);
+        const attack = { actor: att.actor, token: att, whisper: [], flags: { pf2e: { context: { type: "attack-roll", outcome: "criticalSuccess", options: ["item:ranged"], target: { token: tar.uuid, actor: tar.actor.uuid } } } } };
+        await Promise.all([onAttackMessage(attack), onBreathMessage(attack)]);
+        air[mode] = effect.system.badge.value;
+    }
+    out.breathing.airAfterCritical = air;
+}
+
+// Spec 5: a linked actor's weather is its token's in the active scene (or the fight's): another token of it synced on a scene the GM only
+// looks at, clear or underwater, changes nothing; the active scene's weather back once that one syncs.
+{
+    const { syncToken } = await get("sync");
+    const fog = scene({ fog: { level: "thick" } }), clear = scene({}), deep = scene({ underwater: { level: "clear" } });
+    const main = token(fog, "Kyra"), seen = token(clear, "Kyra"), under = token(deep, "Kyra");
+    seen.actor = main.actor; under.actor = main.actor;
+    game.scenes = { active: fog };
+    await syncToken(main);
+    const first = main.actor.itemTypes.effect.map((effect) => effect.name);
+    await syncToken(seen);
+    await syncToken(under);
+    const after = main.actor.itemTypes.effect.map((effect) => effect.name);
+    game.scenes = { active: clear };
+    await syncToken(under);
+    const moved = main.actor.itemTypes.effect.map((effect) => effect.name);
+    delete game.scenes;
+    out.linkedScenes = { first, afterPreview: after, activeClear: moved };
+}
+// Spec 6: a walker with a fly Speed on an upper floor isn't flying; ice painted under a flier gives it nothing, under a walker off-guard;
+// sure-footed since, the Effect goes; the flier landing gets it; a region removed, or a linked creature taken off, leaves nothing.
+{
+    const { creatureOf } = await get("foundry");
+    const { setRegionFeature, reconcileToken, clearRegionEffects } = await get("regions");
+    const floor = scene({});
+    const walker = token(floor, "Walker"), flier = token(floor, "Flier");
+    for (const t of [walker, flier]) t.actor.system.movement = { speeds: { fly: { value: 30 } } };
+    walker.elevation = 15; walker.movementAction = "walk";
+    flier.elevation = 15; flier.movementAction = "fly";
+    const legacy = token(floor, "Old"); legacy.actor.system.movement = { speeds: { fly: { value: 30 } } }; legacy.elevation = 15;
+    out.upperFloor = { walker: creatureOf(walker).flying, flier: creatureOf(flier).flying, noAction: creatureOf(legacy).flying };
+    const region = doc({ parent: floor, behaviors: [], tokens: [walker, flier] });
+    region.uuid = `${floor.uuid}.Region.${region.id}`;
+    region.createEmbeddedDocuments = async (_, list) => { region.behaviors.push(...list.map(doc)); };
+    region.deleteEmbeddedDocuments = async (_, ids) => { region.behaviors = region.behaviors.filter((b) => !ids.includes(b.id)); };
+    region.unsetFlag = async (scope, key) => { delete region.flags[scope][key]; };
+    floor.regions = [region];
+    const held = (t) => t.actor.itemTypes.effect.filter((effect) => effect.flags?.[MODULE]?.region === region.uuid).map((effect) => (effect.system.rules ?? []).map((rule) => rule.flag ?? rule.key).sort().join(","));
+    await setRegionFeature(region, "ice");
+    const painted = { walker: held(walker), flier: held(flier) };
+    walker.actor.system.movement.terrain = { difficult: { ignored: [{ environment: "arctic", feature: "ice" }] }, greater: { ignored: [] } };
+    await reconcileToken(walker);
+    flier.movementAction = "walk"; flier.elevation = 15;
+    await reconcileToken(flier);
+    const later = { walker: held(walker), flier: held(flier) };
+    await clearRegionEffects(floor, [region.uuid]);
+    const removed = { walker: held(walker), flier: held(flier) };
+    await reconcileToken(flier);
+    await clearRegionEffects(floor, null, [flier]);
+    out.ice = { painted, later, removed, tokenGone: held(flier) };
+}
 console.log(JSON.stringify(out));

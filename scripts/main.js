@@ -3,14 +3,14 @@
 // ground and its regions' terrain, and sets off natural disasters; the module keeps every creature's Effect in step, rolls the weather's
 // flat checks on attacks, and deals its damage each turn and on the world clock (docs/design.md).
 
-import { FLAG, MODULE_ID, isActiveGM, sceneData, sceneState, setSceneState } from "./foundry.js";
+import { BREATHING, FLAG, MODULE_ID, isActiveGM, sceneData, sceneState, setSceneState } from "./foundry.js";
 import { EnvironmentApp } from "./panel.js";
 import { clearActor, syncScene, syncToken } from "./sync.js";
 import { onAttackMessage } from "./attacks.js";
 import { bindCard, onCardRequest, onPreCreateMessage, onRollMessage, postCard } from "./cards.js";
 import { onBreathMessage } from "./breath.js";
 import { onTurnEnd, onTurnStart, onWorldTime } from "./ticks.js";
-import { migrateRegions, regionEvent, setRegionFeature, setSceneGround } from "./regions.js";
+import { clearRegionEffects, migrateRegions, reconcileToken, regionEvent, setRegionFeature, setSceneGround } from "./regions.js";
 import { installTerrainCost } from "./terrain-cost.js";
 import { windMoveGate } from "./wind.js";
 import { onSpellCast, targetFlatCheck } from "./spells.js";
@@ -130,11 +130,25 @@ Hooks.on("updateScene", (scene, change) => {
 });
 
 // (A protection put on or taken off — an elixir's Effect, a parka worn: its tokens' weather Effects say so. The damage reads them live.)
-const protects = (item, change = null) => Boolean(item?.flags?.[MODULE_ID]?.temperature || item?.flags?.[MODULE_ID]?.weatherIgnores) || (item?.isOfType?.("physical") && (!change || foundry.utils.hasProperty(change, "system.equipped")));
+// (And what lets it breathe water — a Water Breathing Effect gained, lost or expired: its air looked at again. Suite review 12-20.)
+const breathing = (item) => BREATHING.test(String(item?.name ?? "").toLowerCase()) || BREATHING.test(item?.slug ?? item?.system?.slug ?? "");
+const protects = (item, change = null) => Boolean(item?.flags?.[MODULE_ID]?.temperature || item?.flags?.[MODULE_ID]?.weatherIgnores) || breathing(item) || (item?.isOfType?.("physical") && (!change || foundry.utils.hasProperty(change, "system.equipped")));
 const resyncActor = (actor) => {
     if (!isActiveGM() || !actor) return;
-    for (const token of actor.getActiveTokens?.(false, true) ?? []) syncToken(token);
+    for (const token of actor.getActiveTokens?.(false, true) ?? []) {
+        syncToken(token);
+        // (Its ground's Effects too — sure-footed now on ice, or no longer. Suite review 12-20.)
+        reconcileToken(token).catch((error) => console.warn(`${MODULE_ID} |`, error));
+    }
 };
+// (Lifting off or landing: its weather — wind on a flier — and its ground's Effects. Suite review 12-20.)
+Hooks.on("updateToken", (token, change) => {
+    if (!isActiveGM() || !("movementAction" in change || "elevation" in change)) return;
+    syncToken(token);
+    reconcileToken(token).catch((error) => console.warn(`${MODULE_ID} |`, error));
+});
+// (A region gone: what its creatures held for it.)
+Hooks.on("deleteRegion", (region) => clearRegionEffects(region.parent, [region.uuid]).catch((error) => console.warn(`${MODULE_ID} |`, error)));
 Hooks.on("createItem", (item) => protects(item) && resyncActor(item.parent));
 Hooks.on("deleteItem", (item) => protects(item) && resyncActor(item.parent));
 Hooks.on("updateItem", (item, change) => protects(item, change) && resyncActor(item.parent));
@@ -161,8 +175,15 @@ Hooks.on("createToken", (token) => {
 Hooks.on("deleteToken", (token) => {
     // (A linked actor taken off the scene: its weather goes with it, unless another of its tokens is still out.)
     if (!isActiveGM() || !token.actorLink || !token.actor) return;
-    const elsewhere = game.scenes.some((scene) => scene.tokens.some((other) => other.id !== token.id && other.actorId === token.actorId && other.actorLink));
-    if (!elsewhere) clearActor(token.actor);
+    // (Still out elsewhere: its weather from the token that now has it.)
+    const elsewhere = game.scenes.map((scene) => [...scene.tokens].find((other) => other.id !== token.id && other.actorId === token.actorId && other.actorLink)).filter(Boolean);
+    // (A linked creature off the scene: the Effects its regions gave it go too.)
+    clearRegionEffects(token.parent, null, [token]).catch((error) => console.warn(`${MODULE_ID} |`, error));
+    if (!elsewhere.length) clearActor(token.actor);
+    else {
+        syncToken(elsewhere.find((other) => other.parent === game.scenes.active) ?? elsewhere[0]);
+        for (const other of elsewhere.filter((entry) => entry.parent === token.parent)) reconcileToken(other).catch((error) => console.warn(`${MODULE_ID} |`, error));
+    }
 });
 
 Hooks.on("pf2e.startTurn", (combatant, encounter) => onTurnStart(combatant, encounter));

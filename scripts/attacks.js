@@ -15,14 +15,26 @@ export function sourceAudience(message, tokens = []) {
     return [];
 }
 
-export async function onAttackMessage(message) {
-    if (!isActiveGM()) return;
+// What the weather made of an attack, worked out once ({ missed }): its card here, and whether a critical hit costs its target air
+// (scripts/breath.js asks). Shared by every copy of the script in a page. Suite review 12-20.
+const VERDICTS = (globalThis[Symbol.for(`${MODULE_ID}.attackVerdicts`)] ??= new WeakMap());
+export const attackVerdict = (message) => (message && VERDICTS.get(message)) ?? Promise.resolve({ missed: false });
+
+export function onAttackMessage(message) {
+    const verdict = resolveAttack(message);
+    if (message && typeof message === "object") VERDICTS.set(message, verdict.catch(() => ({ missed: false })));
+    return verdict.then(() => undefined);
+}
+
+async function resolveAttack(message) {
+    const none = { missed: false };
+    if (!isActiveGM()) return none;
     const context = message.flags?.pf2e?.context;
-    if (!ATTACKS.has(context?.type) || !context.target?.token) return;
+    if (!ATTACKS.has(context?.type) || !context.target?.token) return none;
     const attacker = message.token ?? (context.origin?.token ? await fromUuid(context.origin.token) : null);
     const target = await fromUuid(context.target.token).catch(() => null);
     const scene = attacker?.parent ?? target?.parent;
-    if (!attacker || !target || !scene) return;
+    if (!attacker || !target || !scene) return none;
     const state = sceneState(scene);
     const weather = effectiveWeather(state);
     const options = new Set(context.options ?? []);
@@ -33,8 +45,10 @@ export async function onAttackMessage(message) {
     const ranged = domains.has("ranged-strike-attack-roll") || (context.type === "attack-roll" && options.has("item:ranged"));
     const physical = context.type === "attack-roll" && !options.has("item:trait:impulse");
 
-    if (ranged && physical && !rangedInWind(state).possible) lines.push(`<p><strong>${escapeHTML(rangedInWind(state).label)}</strong>: physical ranged attacks are impossible. The attack misses.</p>`);
-    else if (ranged && physical && weather.underwater && !options.has("item:rune:property:underwater") && ["bludgeoning", "slashing"].some((type) => options.has(`item:damage:type:${type}`))) lines.push("<p><strong>Underwater</strong>: a ranged bludgeoning or slashing attack misses.</p>");
+    let autoMiss = false;
+    let weatherMiss = false;
+    if (ranged && physical && !rangedInWind(state).possible) autoMiss = lines.push(`<p><strong>${escapeHTML(rangedInWind(state).label)}</strong>: physical ranged attacks are impossible. The attack misses.</p>`);
+    else if (ranged && physical && weather.underwater && !options.has("item:rune:property:underwater") && ["bludgeoning", "slashing"].some((type) => options.has(`item:damage:type:${type}`))) autoMiss = lines.push("<p><strong>Underwater</strong>: a ranged bludgeoning or slashing attack misses.</p>");
     else {
         // (A target PF2e's concealed condition already marks: the spell module rolls a spell's flat check; a Strike's is rolled here. Its
         // weather's own concealment past a distance: rolled here for both.)
@@ -44,20 +58,26 @@ export async function onAttackMessage(message) {
         const strike = context.type === "attack-roll";
         // (A miss needs no flat check.)
         const missed = ["failure", "criticalFailure"].includes(context.outcome);
-        if (check && !missed && (strike || !concealedByWeather || check.dc === 11)) lines.push(await flatCheckLine(check, attacker, whisper));
+        if (check && !missed && (strike || !concealedByWeather || check.dc === 11)) {
+            const result = await flatCheckLine(check, attacker, whisper);
+            lines.push(result.line);
+            weatherMiss = !result.hit;
+        }
     }
-    if (!lines.length) return;
+    const verdict = { missed: Boolean(autoMiss || weatherMiss) };
+    if (!lines.length) return verdict;
     await ChatMessage.create({
         content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(attacker.name)} → ${escapeHTML(target.name)}</header>${lines.join("")}</div>`,
         speaker: { alias: "Environment" },
         ...(whisper.length ? { whisper, ...(message.blind ? { blind: true } : {}) } : {}),
         flags: { [MODULE_ID]: { attack: message.id } }
     });
+    return verdict;
 }
 
 async function flatCheckLine(check, attacker, whisper = []) {
     const roll = await new Roll("1d20").evaluate();
     if (game.dice3d) await game.dice3d.showForRoll(roll, game.user, true, whisper.length ? whisper : null).catch(() => null);
     const hit = roll.total >= check.dc;
-    return `<p>${escapeHTML(check.why)}: flat check DC ${check.dc} — <strong>${roll.total}</strong>. ${hit ? "It can target the creature." : `${escapeHTML(attacker.name)}'s attack misses (the flat check failed).`}</p>`;
+    return { hit, line: `<p>${escapeHTML(check.why)}: flat check DC ${check.dc} — <strong>${roll.total}</strong>. ${hit ? "It can target the creature." : `${escapeHTML(attacker.name)}'s attack misses (the flat check failed).`}</p>` };
 }

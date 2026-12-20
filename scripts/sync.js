@@ -12,7 +12,7 @@ const REGION_FLAG = "weatherRegion";
 
 const ours = (actor, flag) => (actor?.itemTypes?.effect ?? []).filter((effect) => effect.flags?.[MODULE_ID]?.[flag]);
 
-function effectData(effect, sceneId) {
+function effectData(effect, sceneId, sceneUuid = null) {
     const signature = JSON.stringify([effect.name, effect.rules, effect.summary]);
     return {
         name: effect.name,
@@ -24,7 +24,7 @@ function effectData(effect, sceneId) {
             rules: effect.rules,
             description: { value: `<ul>${effect.summary.map((line) => `<li>${foundry.utils.escapeHTML?.(line) ?? line}</li>`).join("")}</ul>` }
         },
-        flags: { [MODULE_ID]: { [WEATHER_FLAG]: true, scene: sceneId, signature } }
+        flags: { [MODULE_ID]: { [WEATHER_FLAG]: true, scene: sceneId, sceneUuid, signature } }
     };
 }
 
@@ -37,11 +37,37 @@ function inTurn(key, task) {
     return next;
 }
 
-// One token's weather Effect: made, remade when it changed, removed when the weather does nothing to it.
+// A linked actor's weather is one token's: its token in the fight's scene, else in the active scene, else the one whose scene gave it the
+// weather it has (while that token is still there), else this one. A scene the GM only looks at changes nothing. Suite review 12-20.
+const sameActor = (token, actor) => (token?.actorLink ?? false) && (token.actor === actor || (token.actorId && token.actorId === actor?.id && !token.actor?.isToken));
+export async function governingToken(token) {
+    const doc = token?.document ?? token;
+    const actor = token?.actor;
+    if (!doc?.actorLink || !actor) return token;
+    const tokensOn = (scene) => [...(scene?.tokens ?? [])].filter((other) => sameActor(other, actor));
+    for (const scene of [game.combat?.scene, game.scenes?.active].filter(Boolean)) {
+        const found = tokensOn(scene);
+        if (found.length) return found.find((other) => other.uuid === doc.uuid) ?? found[0];
+    }
+    const held = ours(actor, WEATHER_FLAG)[0] ?? ours(actor, AIR_FLAG)[0];
+    const sceneUuid = held?.flags?.[MODULE_ID]?.sceneUuid;
+    if (sceneUuid && sceneUuid !== doc.parent?.uuid) {
+        const found = tokensOn(await fromUuid(sceneUuid).catch(() => null));
+        if (found.length) return found[0];
+    }
+    return token;
+}
+
+// One token's weather Effect: made, remade when it changed, removed when the weather does nothing to it (for a linked actor, from the
+// token whose weather it is).
 export function syncToken(token, state = null) {
     const actor = token?.actor;
     if (!isCreature(actor) || !isActiveGM()) return Promise.resolve();
-    return inTurn(actor.uuid, () => syncTokenNow(token, state ?? sceneState(token.parent)));
+    return inTurn(actor.uuid, async () => {
+        const governing = await governingToken(token);
+        const own = (governing?.document ?? governing)?.uuid === (token.document ?? token).uuid && governing?.parent === token.parent;
+        return syncTokenNow(own ? token : governing, own ? state ?? sceneState(token.parent) : sceneState(governing.parent));
+    });
 }
 
 async function syncTokenNow(token, state) {
@@ -49,7 +75,7 @@ async function syncTokenNow(token, state) {
     const creature = creatureOf(token);
     const effect = creatureEffect(state, creature);
     const held = ours(actor, WEATHER_FLAG);
-    const data = effect ? effectData(effect, token.parent?.id) : null;
+    const data = effect ? effectData(effect, token.parent?.id, token.parent?.uuid ?? null) : null;
     if (data && held.length === 1 && held[0].flags[MODULE_ID].signature === data.flags[MODULE_ID].signature) {
         await syncAir(token, state, creature);
         return;
@@ -68,7 +94,7 @@ async function syncAir(token, state, creature) {
     if (breathless && !held.length && !ours(actor, "suffocating").length) {
         const source = (await fromUuid(REMAINING_AIR).catch(() => null))?.toObject?.();
         if (!source) return;
-        source.flags = { ...(source.flags ?? {}), [MODULE_ID]: { [AIR_FLAG]: true } };
+        source.flags = { ...(source.flags ?? {}), [MODULE_ID]: { [AIR_FLAG]: true, sceneUuid: token.parent?.uuid ?? null } };
         await actor.createEmbeddedDocuments("Item", [source]);
     } else if (!breathless && held.length) await actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));
 }

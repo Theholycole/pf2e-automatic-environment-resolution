@@ -48,8 +48,8 @@ export async function setRegionFeature(region, key, { dc = null, current = null,
     ];
     if (behaviors.length) await region.createEmbeddedDocuments("RegionBehavior", behaviors);
     await region.setFlag(MODULE_ID, TERRAIN, { key, dc: rules.dc, ...(current ? { current } : {}), ...(rules.events.stairs ? { up: DIRECTIONS[up] ? up : "N" } : {}) });
-    // (Those already inside: its Effect now.)
-    if (rules.effect) for (const token of tokensIn(region)) await addInside(token, region, rules);
+    // (Those already inside: its Effect now — the same test as entering: not for one flying over it.)
+    if (rules.effect) for (const token of tokensIn(region)) await reconcileInside(token, region);
 }
 
 // The whole scene's ground: a region over all of it, with the feature (null: none).
@@ -68,18 +68,58 @@ export async function setSceneGround(scene, key, options = {}) {
 }
 export const sceneGround = (scene) => regionFeature([...(scene?.regions ?? [])].find((entry) => entry.flags?.[MODULE_ID]?.[GROUND]));
 
-// (A creature sure-footed there — its own ignoring of ice, snow or undergrowth: Frostwalker Pattern — isn't off-guard on it.)
-async function addInside(token, region, rules) {
-    if (!rules.effect || insideEffects(token.actor, region.uuid).length) return;
-    const steady = sureFooted(regionFeature(region)?.key, ignoredOf(token.actor));
+// What a creature inside a region should hold now: null for nothing — not inside, flying over it, nothing left once sure-footed. One test
+// for entering, painting, lifting off, landing, gaining or losing a protection. Suite review 12-20.
+function insideWanted(token, region, inside = null) {
+    const terrain = regionFeature(region);
+    const rules = terrain ? featureRules(terrain.key, { dc: terrain.dc }) : null;
+    if (!rules?.effect || !isCreature(token?.actor)) return null;
+    const doc = token.document ?? token;
+    if (!(inside ?? tokensIn(region).some((other) => (other.document ?? other).uuid === doc.uuid))) return null;
+    if (creatureOf(token).flying && !FEATURES[terrain.key]?.reachesAir) return null;
+    const steady = sureFooted(terrain.key, ignoredOf(token.actor));
     const effectRules = steady ? rules.effect.rules.filter((rule) => rule.flag !== "terrainOffGuard") : rules.effect.rules;
-    if (!effectRules.length) return;
+    return effectRules.length ? { rules, steady, effectRules, signature: JSON.stringify([terrain.key, terrain.dc, effectRules]) } : null;
+}
+
+// A creature's Effect for a region brought in line with insideWanted: added, remade or taken off.
+// (inside: what a region event says, where the region's own list may not have caught up.)
+export async function reconcileInside(token, region, { inside = null } = {}) {
+    const actor = token?.actor;
+    if (!actor) return;
+    const wanted = insideWanted(token, region, inside);
+    const held = insideEffects(actor, region.uuid);
+    if (wanted && held.length === 1 && held[0].flags?.[MODULE_ID]?.signature === wanted.signature) return;
+    if (held.length) await actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));
+    if (wanted) await addInside(token, region, wanted);
+}
+
+// Every region of its scene, for one creature (it lifted off or landed, a protection came or went).
+export async function reconcileToken(token) {
+    if (!isActiveGM()) return;
+    for (const region of token?.parent?.regions ?? []) if (regionFeature(region)) await reconcileInside(token, region);
+}
+
+// A region's Effects gone with it (or a linked creature taken off its scene): whatever its actors still hold for it.
+export async function clearRegionEffects(scene, regionUuids = null, tokens = null) {
+    if (!isActiveGM()) return;
+    for (const token of tokens ?? [...(scene?.tokens ?? [])]) {
+        const held = (token.actor?.itemTypes?.effect ?? []).filter((effect) => {
+            const region = effect.flags?.[MODULE_ID]?.region;
+            return region && (regionUuids ? regionUuids.includes(region) : region.startsWith(`${scene.uuid}.`));
+        });
+        if (held.length) await token.actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));
+    }
+}
+
+// (A creature sure-footed there — its own ignoring of ice, snow or undergrowth: Frostwalker Pattern — isn't off-guard on it.)
+async function addInside(token, region, { rules, steady, effectRules, signature }) {
     await token.actor.createEmbeddedDocuments("Item", [{
         name: rules.effect.name,
         type: "effect",
         img: "icons/environment/wilderness/terrain-rocky-ground.webp",
         system: { slug: "environment-terrain", duration: { value: -1, unit: "unlimited", expiry: null, sustained: false }, rules: effectRules, description: { value: `<ul>${rules.summary.map((line) => `<li>${line}</li>`).join("")}${steady && rules.events.balance ? "<li>Sure-footed here: no Balance, not off-guard.</li>" : ""}</ul>` } },
-        flags: { [MODULE_ID]: { region: region.uuid } }
+        flags: { [MODULE_ID]: { region: region.uuid, signature } }
     }]);
 }
 
@@ -96,7 +136,7 @@ export async function regionEvent(region, behavior, event) {
     const hazard = rules.events.hazard;
     switch (event.name) {
         case "tokenEnter":
-            if (!aloft) await addInside(token, region, rules);
+            await reconcileInside(token, region, { inside: true });
             return;
         // (Each move into it or within it: a Balance — not for a creature moved by force —, and a hazard's damage.)
         case "tokenMoveIn":
