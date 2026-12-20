@@ -52,15 +52,17 @@ export function sceneLook(state, visuals = {}, available = new Set()) {
 
 export function visualsOf(scene) {
     const data = scene?.getFlag?.(MODULE_ID, VISUALS) ?? {};
-    return { on: data.on !== false, looks: data.looks ?? {}, shown: data.shown ?? null, before: data.before ?? "" };
+    return { on: data.on !== false, looks: data.looks ?? {}, shown: data.shown ?? null, before: data.before ?? "", resume: Boolean(data.resume) };
 }
 
 // Every look Foundry knows, for the menus: [{ key, label }], other modules' too.
 export const availableLooks = () => Object.entries(CONFIG.weatherEffects ?? {}).map(([key, entry]) => ({ key, label: game.i18n.localize(entry?.label ?? key) }));
 
 // The GM's picks from the window.
+// (An explicit weather edit — this, or the scene's weather set: scripts/foundry.js — lets the module's look take over again from a weather
+// the GM picked by hand.)
 export async function setVisuals(scene, { on, looks }) {
-    return scene.setFlag(MODULE_ID, VISUALS, { on: on !== false, looks });
+    return scene.setFlag(MODULE_ID, VISUALS, { on: on !== false, looks, resume: true });
 }
 
 // The scene's weather look brought in step, one change at a time per scene. (A new look redraws the canvas on every client: only when it
@@ -78,14 +80,24 @@ async function applyLook(scene) {
     const look = sceneLook(sceneState(scene), visuals, new Set(Object.keys(CONFIG.weatherEffects ?? {})));
     const current = scene.weather ?? "";
     const path = `flags.${MODULE_ID}.${VISUALS}`;
+    // (The GM picked another weather by hand since the module set its own: theirs stands — nothing changed, nothing restored — until the next
+    // explicit weather edit. Suite review 12-20.)
+    const manual = visuals.shown !== null && current !== visuals.shown;
+    if (manual && !visuals.resume) return;
     if (look) {
-        if (look === current && visuals.shown === look) return;
+        if (look === current && visuals.shown === look) {
+            if (visuals.resume) await scene.update({ [`${path}.resume`]: false });
+            return;
+        }
         // (The scene's own weather, kept from the first time the module changed it.)
         const before = visuals.shown === null ? current : visuals.before;
-        await scene.update({ weather: look, [`${path}.shown`]: look, [`${path}.before`]: before });
+        await scene.update({ weather: look, [`${path}.shown`]: look, [`${path}.before`]: before, [`${path}.resume`]: false });
         return;
     }
-    if (visuals.shown === null) return;
+    if (visuals.shown === null) {
+        if (visuals.resume) await scene.update({ [`${path}.resume`]: false });
+        return;
+    }
     // (Nothing of the module's to show: the scene's own weather back, unless the GM has picked another one by hand since.)
-    await scene.update({ ...(current === visuals.shown ? { weather: visuals.before } : {}), [`${path}.shown`]: null, [`${path}.before`]: null });
+    await scene.update({ ...(current === visuals.shown ? { weather: visuals.before } : {}), [`${path}.shown`]: null, [`${path}.before`]: null, [`${path}.resume`]: false });
 }

@@ -27,15 +27,29 @@ function lookSelect(toggle, pick, auto, looks) {
 }
 const targetedTokens = () => [...(game.user?.targets ?? [])];
 
-// The weather toggles' extra fields.
-function weatherFields(toggle, entry) {
+// The weather toggles' extra fields: the GM's own numbers as values, the level's as placeholders (kept up to date as the level changes —
+// _replaceHTML), so a level changed later isn't held back by numbers the GM never typed. Suite review 12-20.
+const SHELTER_PAGE = 40;
+const NUMBER_KEYS = ["beyond", "hiddenBeyond", "flightDC", "groundDC", "blownFeet", "feet", "chance", "dc"];
+export const levelDefaults = (toggle, level) => {
+    const made = normalizeState({ [toggle]: { level } })[toggle] ?? {};
+    return Object.fromEntries(NUMBER_KEYS.map((key) => [key, made[key] ?? null]));
+};
+function numberField(toggle, key, raw, defaults, attributes = "") {
+    const value = raw?.[key] ?? "";
+    const placeholder = defaults[key] ?? (key === "dc" ? "none" : "level's");
+    return `<input type="number" ${attributes} name="${toggle}.${key}" value="${value}" placeholder="${escapeHTML(placeholder)}" data-env-default="${key}">`;
+}
+function weatherFields(toggle, entry, defaults = {}) {
     const fields = [];
+    const number = (key, attributes) => numberField(toggle, key, entry, defaults, attributes);
     if (toggle === "precipitation") fields.push(`<select name="precipitation.kind">${Object.entries(WEATHER.precipitation.kinds).map(([key, kind]) => option(key, kind.label, entry?.kind ?? "rain")).join("")}</select>`);
-    if (["fog", "precipitation", "smoke", "ash", "sandstorm"].includes(toggle)) fields.push(`<label title="Creatures farther than this are concealed (0: every creature)">Concealed beyond <input type="number" min="0" step="5" name="${toggle}.beyond" value="${entry?.beyond ?? ""}" placeholder="level's"> ft</label>`);
-    if (toggle === "underwater") fields.push(`<label>Hidden beyond <input type="number" min="0" step="5" name="underwater.hiddenBeyond" value="${entry?.hiddenBeyond ?? ""}" placeholder="level's"> ft</label>`);
-    if (toggle === "wind") fields.push(`<label title="The way the wind blows creatures">Blows toward ${directionSelect("wind.direction", entry?.direction ?? "E")}</label>`, `<label>Flight DC <input type="number" name="wind.flightDC" value="${entry?.flightDC ?? ""}" placeholder="level's"></label>`, `<label>Ground DC <input type="number" name="wind.groundDC" value="${entry?.groundDC ?? ""}" placeholder="level's"></label>`, `<label>Blown <input type="number" step="5" name="wind.blownFeet" value="${entry?.blownFeet ?? ""}" placeholder="level's"> ft</label>`);
-    if (toggle === "current") fields.push(`<label>Toward ${directionSelect("current.direction", entry?.direction ?? "S")}</label>`, `<label><input type="number" step="5" name="current.feet" value="${entry?.feet ?? ""}" placeholder="level's"> ft</label>`);
-    if (toggle === "thunderstorm") fields.push(`<label title="Each exposed creature, each minute">Lightning 1 in <input type="number" min="0" name="thunderstorm.chance" value="${entry?.chance ?? WEATHER.thunderstorm.chance}"></label>`, `<label title="Empty: no save">Reflex DC <input type="number" name="thunderstorm.dc" value="${entry?.dc ?? ""}" placeholder="none"></label>`);
+    if (["fog", "precipitation", "smoke", "ash", "sandstorm"].includes(toggle)) fields.push(`<label title="Creatures farther than this are concealed (0: every creature)">Concealed beyond ${number("beyond", 'min="0" step="5"')} ft</label>`);
+    if (toggle === "underwater") fields.push(`<label>Hidden beyond ${number("hiddenBeyond", 'min="0" step="5"')} ft</label>`);
+    if (toggle === "wind") fields.push(`<label title="The way the wind blows creatures">Blows toward ${directionSelect("wind.direction", entry?.direction ?? "E")}</label>`, `<label>Flight DC ${number("flightDC")}</label>`, `<label>Ground DC ${number("groundDC")}</label>`, `<label>Blown ${number("blownFeet", 'step="5"')} ft</label>`);
+    if (toggle === "current") fields.push(`<label>Toward ${directionSelect("current.direction", entry?.direction ?? "S")}</label>`, `<label>${number("feet", 'step="5"')} ft</label>`);
+    if (toggle === "thunderstorm") fields.push(`<label title="Each exposed creature, each minute">Lightning 1 in ${number("chance", 'min="0"')}</label>`, `<label title="Empty: no save">Reflex DC ${number("dc")}</label>`);
+    if (fields.some((field) => field.includes("data-env-default"))) fields.push(`<button type="button" class="pf2e-env-reset" data-env-reset="${toggle}" title="Clear the numbers typed here: the level's own apply">Level's numbers</button>`);
     if (toggle === "ash") fields.push(`<label><input type="checkbox" name="ash.unbreathable"${entry?.unbreathable ? " checked" : ""}> Unbreathable</label>`);
     if (toggle === "smoke") fields.push(`<label><input type="checkbox" name="smoke.unbreathable"${entry?.unbreathable ? " checked" : ""}> Unbreathable</label>`, `<label>Wildfire heat <select name="smoke.heat">${option("", "None", entry?.heat ?? "")}${Object.entries(DAMAGE_CATEGORIES).map(([key, category]) => option(key, `${category.label} each round`, entry?.heat)).join("")}</select></label>`);
     if (toggle === "sandstorm") fields.push(`<label>Heavy: <select name="sandstorm.harm">${option("both", "damage and breath", entry?.harm ?? "both")}${option("damage", "damage only", entry?.harm)}${option("breath", "breath only", entry?.harm)}</select></label>`);
@@ -64,7 +78,8 @@ export class EnvironmentApp extends ApplicationV2 {
             fahrenheit: EnvironmentApp.#onFahrenheit,
             place: EnvironmentApp.#onPlace,
             structureCheck: EnvironmentApp.#onStructureCheck,
-            repair: EnvironmentApp.#onRepair
+            repair: EnvironmentApp.#onRepair,
+            shelterPage: EnvironmentApp.#onShelterPage
         }
     };
 
@@ -72,6 +87,8 @@ export class EnvironmentApp extends ApplicationV2 {
         super(options);
         this.scene = scene;
         this.tab = "weather";
+        this.shelterPage = 0;
+        this.shelterEdits = new Map();
         this.disaster = "avalanche";
     }
 
@@ -92,6 +109,14 @@ export class EnvironmentApp extends ApplicationV2 {
 
     _replaceHTML(result, content) {
         content.innerHTML = result;
+        // (A weather's level changed: its placeholders the new level's numbers. Its reset: the numbers typed there cleared.)
+        content.querySelectorAll("fieldset.pf2e-env-toggle select[name$='.level']").forEach((select) => select.addEventListener("change", () => {
+            const toggle = select.name.split(".")[0];
+            const defaults = levelDefaults(toggle, select.value);
+            select.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.placeholder = defaults[input.dataset.envDefault] ?? (input.dataset.envDefault === "dc" ? "none" : "level's")));
+        }));
+        content.querySelectorAll("[data-env-shelter]").forEach((input) => input.addEventListener("change", () => this.shelterEdits.set(input.dataset.envShelter, input.checked)));
+        content.querySelectorAll("[data-env-reset]").forEach((button) => button.addEventListener("click", () => button.closest("fieldset").querySelectorAll("[data-env-default]").forEach((input) => (input.value = ""))));
         content.querySelectorAll("select[name='disaster.key']").forEach((select) => select.addEventListener("change", () => {
             this.disaster = select.value;
             this.render();
@@ -108,16 +133,22 @@ export class EnvironmentApp extends ApplicationV2 {
             const shown = state[toggle] ?? normalizeState({ [toggle]: { level } })[toggle];
             return `<fieldset class="pf2e-env-toggle ${on ? "on" : ""}">
                 <legend><label><input type="checkbox" name="${toggle}.on"${on ? " checked" : ""}> ${escapeHTML(entry.label)}</label> ${lookSelect(toggle, visuals.looks[toggle], autoLook(toggle, shown, state), looks)}</legend>
-                <div class="pf2e-env-row"><select name="${toggle}.level">${entry.levels.map((entryLevel) => option(entryLevel.key, `${entryLevel.label}${Number.isFinite(entryLevel.penalty) && entryLevel.penalty ? ` (${entryLevel.penalty})` : ""}`, level)).join("")}</select> ${weatherFields(toggle, state[toggle])}</div>
+                <div class="pf2e-env-row"><select name="${toggle}.level">${entry.levels.map((entryLevel) => option(entryLevel.key, `${entryLevel.label}${Number.isFinite(entryLevel.penalty) && entryLevel.penalty ? ` (${entryLevel.penalty})` : ""}`, level)).join("")}</select> ${weatherFields(toggle, data.state?.[toggle]?.level ? data.state[toggle] : null, levelDefaults(toggle, level))}</div>
                 <p class="hint">${escapeHTML(entry.text ?? "")}</p>
             </fieldset>`;
         }).join("");
         const tokens = [...this.scene.tokens].filter((token) => isCreature(token.actor));
+        // (Forty a page; ticks kept as they're changed across pages, the others left as they were — suite review 12-20.)
         const sheltered = new Set(data.sheltered);
-        const preview = tokens.slice(0, 40).map((token) => {
+        const ticked = (id) => (this.shelterEdits.has(id) ? this.shelterEdits.get(id) : sheltered.has(id));
+        const pages = Math.max(1, Math.ceil(tokens.length / SHELTER_PAGE));
+        this.shelterPage = Math.min(Math.max(0, this.shelterPage), pages - 1);
+        const preview = tokens.slice(this.shelterPage * SHELTER_PAGE, (this.shelterPage + 1) * SHELTER_PAGE).map((token) => {
             const effect = creatureEffect(state, creatureOf(token, this.scene));
-            return `<li><label><input type="checkbox" name="sheltered.${token.id}"${sheltered.has(token.id) ? " checked" : ""}> ${escapeHTML(token.name)}</label> <span class="hint">${escapeHTML(effect ? effect.summary.join(" ") : "Unaffected.")}</span></li>`;
+            return `<li><label><input type="checkbox" data-env-shelter="${token.id}"${ticked(token.id) ? " checked" : ""}> ${escapeHTML(token.name)}</label> <span class="hint">${escapeHTML(effect ? effect.summary.join(" ") : "Unaffected.")}</span></li>`;
         }).join("");
+        const count = tokens.filter((token) => ticked(token.id)).length;
+        const pager = pages > 1 ? `<div class="pf2e-env-row"><button type="button" data-action="shelterPage" data-step="-1"${this.shelterPage === 0 ? " disabled" : ""}>Previous</button> <span>Page ${this.shelterPage + 1} of ${pages}</span> <button type="button" data-action="shelterPage" data-step="1"${this.shelterPage >= pages - 1 ? " disabled" : ""}>Next</button></div>` : "";
         const now = sceneLook(state, visuals, new Set(looks.map((look) => look.key)));
         const order = LOOK_ORDER.map((toggle) => WEATHER[toggle]?.label.toLowerCase()).filter(Boolean).join(", ");
         return `<fieldset class="pf2e-env-toggle ${visuals.on ? "on" : ""}"><legend><label><input type="checkbox" name="visuals.on"${visuals.on ? " checked" : ""}> Show the weather on the scene</label></legend>
@@ -131,7 +162,7 @@ export class EnvironmentApp extends ApplicationV2 {
             </fieldset>
             <fieldset class="pf2e-env-toggle ${state.travel?.on ? "on" : ""}"><legend><label><input type="checkbox" name="travel.on"${state.travel?.on ? " checked" : ""}> Travelling (fatigue)</label></legend>
                 <p class="hint">The party becomes fatigued after the hours the temperature and precipitation allow, counted on the world clock from now.</p></fieldset>
-            <fieldset class="pf2e-env-toggle on"><legend>Creatures (tick: sheltered)</legend><ul class="pf2e-env-creatures">${preview || "<li>No tokens.</li>"}</ul></fieldset>
+            <fieldset class="pf2e-env-toggle on"><legend>Creatures (tick: sheltered) — ${count} of ${tokens.length} sheltered</legend>${pager}<ul class="pf2e-env-creatures">${preview || "<li>No tokens.</li>"}</ul></fieldset>
             <footer class="pf2e-env-footer"><button type="submit"><i class="fa-solid fa-check"></i> Apply weather</button><button type="button" data-action="clear"><i class="fa-solid fa-sun"></i> Clear all</button></footer>`;
     }
 
@@ -228,11 +259,19 @@ export class EnvironmentApp extends ApplicationV2 {
         if (values.travel?.on) raw.travel = before.state?.travel?.on ? before.state.travel : { on: true, since: game.time.worldTime };
         await setSceneState(this.scene, raw);
         await setVisuals(this.scene, { on: Boolean(values.visuals?.on), looks: Object.fromEntries(Object.keys(WEATHER).map((toggle) => [toggle, values.look?.[toggle] || "auto"])) });
-        const sheltered = Object.entries(values.sheltered ?? {}).filter(([, value]) => value).map(([id]) => id);
-        await setSheltered(this.scene, sheltered);
+        // (Those not ticked or unticked here as they were — on another page, or untouched.)
+        const sheltered = new Set(before.sheltered);
+        for (const [id, on] of this.shelterEdits) on ? sheltered.add(id) : sheltered.delete(id);
+        await setSheltered(this.scene, [...sheltered]);
+        this.shelterEdits.clear();
         // (A new journey: fatigue counts afresh.)
         if (values.travel?.on && !before.state?.travel?.on) await this.scene.setFlag(MODULE_ID, "environment", { ...sceneData(this.scene), fatigued: [] });
         ui.notifications.info(`${this.scene.name}: the weather is set.`);
+        this.render();
+    }
+
+    static #onShelterPage(event, target) {
+        this.shelterPage += Number(target.dataset.step) || 0;
         this.render();
     }
 

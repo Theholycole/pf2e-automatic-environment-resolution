@@ -84,10 +84,20 @@ function insideWanted(token, region, inside = null) {
 
 // A creature's Effect for a region brought in line with insideWanted: added, remade or taken off.
 // (inside: what a region event says, where the region's own list may not have caught up.)
+// (A linked actor's Effect is its own, shared by its tokens: held while any of them on the scene qualifies. Suite review 12-20.)
 export async function reconcileInside(token, region, { inside = null } = {}) {
     const actor = token?.actor;
     if (!actor) return;
-    const wanted = insideWanted(token, region, inside);
+    const doc = token.document ?? token;
+    const twins = doc.actorLink ? [...(token.parent?.tokens ?? [])].filter((other) => other !== doc && other.actorLink && other.actor === actor) : [];
+    let wanted = insideWanted(token, region, inside);
+    let holder = token;
+    for (const twin of twins) {
+        if (wanted) break;
+        wanted = insideWanted(twin, region);
+        holder = twin;
+    }
+    token = holder;
     const held = insideEffects(actor, region.uuid);
     if (wanted && held.length === 1 && held[0].flags?.[MODULE_ID]?.signature === wanted.signature) return;
     if (held.length) await actor.deleteEmbeddedDocuments("Item", held.map((item) => item.id));

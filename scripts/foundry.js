@@ -41,7 +41,10 @@ export async function setSceneState(scene, raw) {
     // (The clock from now: the module ticks it as the world's moves, so nothing is lost; an old one would count weather that wasn't there.)
     // (Travel fatigue's ledger — each PC once a journey — kept for the same journey, cleared for a new one or none. Suite review 12-20.)
     const journey = state.travel?.on && before.state.travel?.on && Number(before.state.travel.since) === state.travel.since;
-    return scene.setFlag(MODULE_ID, FLAG, { ...before, state, since, clock: now, fatigued: journey ? before.fatigued : [] });
+    const written = await scene.setFlag(MODULE_ID, FLAG, { ...before, state, since, clock: now, fatigued: journey ? before.fatigued : [] });
+    // (An explicit weather edit: the module's look may take over again from one the GM picked by hand — scripts/visuals.js.)
+    await scene.update({ [`flags.${MODULE_ID}.visuals.resume`]: true });
+    return written;
 }
 
 export async function setSheltered(scene, tokenIds) {

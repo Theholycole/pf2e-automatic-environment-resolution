@@ -141,4 +141,125 @@ const settleWait = () => new Promise((resolve) => setTimeout(resolve, 120));
     void queued;
     out.unrelated = { touched };
 }
+
+// Astra's hold on 5406e5f (walls.mjs): glass 2/4 to iron with the new token's creation, the wall's write or the old token's removal
+// vetoed; a Broken Threshold changed alone; a destroyed iron window made glass.
+{
+    const { ensureToken, onStructureActor } = await get("structures");
+    for (const mode of ["normal", "createVeto", "writeVeto", "deleteVeto", "bt", "destroyed"]) {
+        const s = room();
+        const wall = doc({ parent: s, documentName: "Wall", door: 0, ds: 0, c: [0, 0, 100, 0], move: 20, sight: 30, light: 30, sound: 20, flags: { [MODULE]: { structure: { on: true, kind: "window", material: mode === "destroyed" ? "iron" : "glass", condition: "intact" } } } });
+        s.walls.set(wall.id, wall);
+        const first = await ensureToken(recordOf(wall));
+        first.actor.hasCondition = function (slug) { return slug === "broken" ? Boolean(this.broken) : false; };
+        first.actor.increaseCondition = async function () { this.broken = true; };
+        first.actor.toggleStatusEffect = async function (key, { active }) { this.dead = active; };
+        const data = wall.flags[MODULE].structure;
+        first.actor.system.attributes.hp.value = mode === "bt" ? 3 : mode === "destroyed" ? 0 : 2;
+        if (mode === "destroyed") { onStructureActor(first.actor, {}); await settleWait(); }
+        if (mode === "bt") data.stats = { bt: 3 };
+        else data.material = mode === "destroyed" ? "glass" : "iron";
+        const create = s.createEmbeddedDocuments;
+        if (mode === "createVeto") s.createEmbeddedDocuments = async () => [];
+        if (mode === "deleteVeto") s.deleteEmbeddedDocuments = async () => [];
+        if (mode === "writeVeto") wall.update = async () => null;
+        // (Made tokens get the same markers' doubles.)
+        s.createEmbeddedDocuments = async (...args) => (await create(...args)).map((made) => { made.actor.hasCondition = first.actor.hasCondition; made.actor.increaseCondition = first.actor.increaseCondition; made.actor.toggleStatusEffect = first.actor.toggleStatusEffect; return made; });
+        if (mode === "createVeto") s.createEmbeddedDocuments = async () => [];
+        await onStructureWallUpdated(wall, { flags: { [MODULE]: { structure: data } } });
+        const r = recordOf(wall);
+        out[`walls:${mode}`] = { tokens: s.tokens.length, kind: r.token?.actor.flags[MODULE].structureKind, hp: r.token?.actor.system.attributes.hp.value, condition: r.data.condition, bt: r.stats.bt, broken: Boolean(r.token?.actor.broken), dead: Boolean(r.token?.actor.dead), saved: Boolean(r.data.saved), note: [...messages.values()].some((m) => /settings changed, but/.test(m.content ?? "")) };
+        messages.clear();
+    }
+}
+// Astra's hold (survivors.mjs): a linked twin deleted, its actor's other tokens one off the ice and one on it, in either order, and none
+// on it — the ice's Effect kept while any qualifies.
+{
+    const { setRegionFeature } = await get("regions");
+    const hooks = {};
+    Hooks.on = (key, fn) => (hooks[key] = fn);
+    Hooks.once = () => {};
+    foundry.applications = { api: { ApplicationV2: class {} } };
+    await get("main");
+    for (const order of ["offFirst", "onFirst", "noneOn"]) {
+        const floor = scene({});
+        const walker = token(floor, "Walker"), twin = token(floor, "Twin"), outside = token(floor, "Outside");
+        twin.actor = walker.actor; outside.actor = walker.actor;
+        const region = doc({ parent: floor, behaviors: [], tokens: order === "noneOn" ? [twin] : [walker, twin] });
+        region.uuid = `${floor.uuid}.Region.${region.id}`;
+        region.createEmbeddedDocuments = async (_, list) => { region.behaviors.push(...list.map(doc)); };
+        region.deleteEmbeddedDocuments = async (_, ids) => { region.behaviors = region.behaviors.filter((b) => !ids.includes(b.id)); };
+        region.unsetFlag = async (scope, key) => { delete region.flags[scope][key]; };
+        floor.regions = [region];
+        await setRegionFeature(region, "ice");
+        const before = walker.actor.itemTypes.effect.filter((e) => e.flags?.[MODULE]?.region === region.uuid).length;
+        for (const t of [walker, twin, outside]) t.actorId = walker.actor.id;
+        game.scenes = Object.assign([floor], { active: floor });
+        region.tokens = region.tokens.filter((t) => t !== twin);
+        floor.tokens = order === "onFirst" ? [walker, outside] : [outside, walker];
+        hooks.deleteToken(twin);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        out[`survivors:${order}`] = { before, after: walker.actor.itemTypes.effect.filter((e) => e.flags?.[MODULE]?.region === region.uuid).length };
+        delete game.scenes;
+    }
+}
+
+// Spec 8 and 9: the panel — light fog opened, its level made severe with nothing typed (the level's own numbers, not light's); an explicit
+// 0 and a custom distance kept; forty-one creatures, the 41st sheltered: on page two, kept through an unrelated edit, a tick on page one
+// added.
+{
+    foundry.applications = { api: { ApplicationV2: class { render() {} } } };
+    foundry.utils.expandObject = (x) => x;
+    game.i18n = { localize: (text) => text };
+    globalThis.ui = { notifications: { info() {} } };
+    const { EnvironmentApp } = await get("panel");
+    const { sceneState, sceneData } = await get("foundry");
+    const sc = scene({ fog: { level: "light" } });
+    sc.regions = []; sc.walls = [];
+    for (let i = 0; i < 41; i++) token(sc, `PC${i + 1}`);
+    sc.flags[MODULE].environment.sheltered = [sc.tokens[40].id];
+    const app = new EnvironmentApp(sc);
+    app.render ??= () => {};
+    const page = await app._renderHTML();
+    const field = page.match(/<input type="number"[^>]*name="fog.beyond"[^>]*>/)?.[0] ?? "";
+    const submit = (fog) => EnvironmentApp.DEFAULT_OPTIONS.form.handler.call(app, null, null, { object: { fog: { on: true, ...fog }, visuals: { on: true } } });
+    await submit({ level: "severe", beyond: field.match(/value="([^"]*)"/)?.[1] ?? "" });
+    const severe = sceneState(sc).fog.beyond;
+    await submit({ level: "light", beyond: 0 });
+    const zero = sceneState(sc).fog.beyond;
+    await submit({ level: "light", beyond: 45 });
+    const custom = sceneState(sc).fog.beyond;
+    const keptThroughEdit = sceneData(sc).sheltered.includes(sc.tokens[40].id);
+    app.shelterPage = 1;
+    const second = await app._renderHTML();
+    app.shelterEdits.set(sc.tokens[0].id, true);
+    await submit({ level: "light" });
+    out.panel = {
+        lightField: { value: field.match(/value="([^"]*)"/)?.[1], placeholder: field.match(/placeholder="([^"]*)"/)?.[1] },
+        severe, zero, custom, keptThroughEdit,
+        pageTwo: { pc41: second.includes("PC41"), pc1: second.includes(">PC1<") || / PC1</.test(second), header: second.match(/(\d+) of 41 sheltered/)?.[1] ?? null },
+        sheltered: sceneData(sc).sheltered.length
+    };
+}
+// Spec 10: a weather picked by hand stays through a sync and the module's weather ending; an explicit weather edit lets the module's look
+// take over again.
+{
+    const { syncVisuals } = await get("visuals");
+    const { setSceneState } = await get("foundry");
+    CONFIG.weatherEffects = { fog: {}, rain: {}, snow: {} };
+    const sc = scene({ fog: { level: "thick" } });
+    sc.weather = "snow";
+    sc.update = async function (changes) { await wait(); for (const [key, value] of Object.entries(changes)) { let at = this; const parts = key.split("."); const last = parts.pop(); for (const part of parts) at = at[part] ??= {}; at[last] = value; } return this; };
+    await syncVisuals(sc);
+    const shown = sc.weather;
+    sc.weather = "rain";
+    await syncVisuals(sc);
+    const afterSync = sc.weather;
+    await setSceneState(sc, { fog: { level: "thick" }, temperature: "normal" });
+    await syncVisuals(sc);
+    const afterEdit = sc.weather;
+    sc.flags[MODULE].environment.state = {};
+    await syncVisuals(sc);
+    out.manualWeather = { shown, afterSync, afterEdit, ended: sc.weather };
+}
 console.log(JSON.stringify(out));

@@ -183,7 +183,7 @@ Hooks.on("deleteToken", (token) => {
 // (In order — the Effects its regions gave it cleared, then its other tokens looked at again —, its others told apart from it by their
 // full uuid: the same id on another scene is another token. Suite review 12-20.)
 async function onLinkedTokenGone(token) {
-    const elsewhere = game.scenes.map((scene) => [...scene.tokens].find((other) => other.uuid !== token.uuid && other.actorId === token.actorId && other.actorLink)).filter(Boolean);
+    const elsewhere = [...game.scenes].flatMap((scene) => [...scene.tokens].filter((other) => other.uuid !== token.uuid && other.actorId === token.actorId && other.actorLink));
     await clearRegionEffects(token.parent, null, [token]);
     if (!elsewhere.length) return clearActor(token.actor);
     await syncToken(elsewhere.find((other) => other.parent === game.scenes.active) ?? elsewhere[0]);

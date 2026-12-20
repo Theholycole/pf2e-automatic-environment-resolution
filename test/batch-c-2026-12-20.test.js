@@ -18,3 +18,27 @@ test("Breakable turned off on a destroyed wall: its token gone, what it blocked 
     assert.equal(out.deleted, 0);
     assert.deepEqual(out.unrelated, { touched: [] });
 });
+
+test("Astra's hold on 5406e5f: a new token made before the old one goes, each step checked and the GMs told when one fails; a Broken Threshold alone; destroyed iron made glass", () => {
+    const base = { condition: "intact", bt: 18, broken: false, dead: false, saved: false };
+    assert.deepEqual(out["walls:normal"], { tokens: 1, kind: "window|iron", hp: 34, ...base, note: false });
+    assert.deepEqual(out["walls:createVeto"], { tokens: 1, kind: "window|glass", hp: 2, ...base, note: true });
+    assert.deepEqual(out["walls:writeVeto"], { tokens: 1, kind: "window|iron", hp: 34, ...base, note: false });
+    assert.deepEqual(out["walls:deleteVeto"], { tokens: 2, kind: "window|iron", hp: 34, ...base, note: true });
+    assert.deepEqual(out["walls:bt"], { tokens: 1, kind: "window|glass", hp: 3, condition: "broken", bt: 3, broken: true, dead: false, saved: false, note: false });
+    assert.deepEqual(out["walls:destroyed"], { tokens: 1, kind: "window|glass", hp: 0, condition: "destroyed", bt: 2, broken: true, dead: true, saved: true, note: false });
+});
+
+test("a linked twin deleted: the ice's Effect kept while either other token is on it, whatever their order; gone when none is", () => {
+    assert.deepEqual(out["survivors:offFirst"], { before: 1, after: 1 });
+    assert.deepEqual(out["survivors:onFirst"], { before: 1, after: 1 });
+    assert.deepEqual(out["survivors:noneOn"], { before: 1, after: 0 });
+});
+
+test("the panel: the level's numbers as placeholders (light fog then severe: severe's 0); an explicit 0 and 45 kept; the 41st creature's shelter kept and paged to", () => {
+    assert.deepEqual(out.panel, { lightField: { value: "", placeholder: "60" }, severe: 0, zero: 0, custom: 45, keptThroughEdit: true, pageTwo: { pc41: true, pc1: false, header: "1" }, sheltered: 2 });
+});
+
+test("a weather picked by hand stays through a sync and the module's ending; an explicit edit lets the module's look back, and its ending restores the scene's own", () => {
+    assert.deepEqual(out.manualWeather, { shown: "fog", afterSync: "rain", afterEdit: "fog", ended: "snow" });
+});

@@ -9,7 +9,7 @@
 // src/environment/structures.js): Climb, Force Open (open, broken open, jammed) and Pick a Lock (its successes counted). The state lives on
 // the wall (`flags[MODULE_ID].structure`), or on the token placed on none. Changes run on the active GM's client.
 
-import { MODULE_ID, escapeHTML, isActiveGM } from "./foundry.js";
+import { MODULE_ID, escapeHTML, isActiveGM, noteToGM } from "./foundry.js";
 import { postCard } from "./cards.js";
 import { FORCE_OPEN } from "../../pf2e-resolution-core/src/environment/catalog.js";
 import { STRUCTURE_AC, STRUCTURE_KINDS, climbCard, defaultKind, forceOpenCard, forceOpenDC, lockStats, pickLockCard, structureCondition, structureOutcome, structureStats } from "../../pf2e-resolution-core/src/environment/structures.js";
@@ -52,7 +52,8 @@ export function structureRecord(target) {
     if (doc.documentName === "Wall") {
         const data = flagOf(doc);
         if (!data?.on) return null;
-        const token = [...(doc.parent?.tokens ?? [])].find((token) => flagOf(token)?.wall === doc.id) ?? null;
+        // (Its newest token: one remade for new settings while an old one couldn't be removed yet.)
+        const token = [...(doc.parent?.tokens ?? [])].findLast((token) => flagOf(token)?.wall === doc.id) ?? null;
         return record(doc, doc, token, data);
     }
     if (doc.documentName !== "Token") return null;
@@ -195,6 +196,20 @@ export function onStructureActor(actor, change) {
     }).catch((error) => console.warn(`${MODULE_ID} | ${token.name}:`, error));
 }
 
+// Its token's actor marked for its condition: broken (PF2e's condition) and destroyed (the dead marker).
+async function markActor(token, condition) {
+    const actor = token?.actor;
+    if (!actor) return;
+    const broken = condition !== "intact";
+    if (broken && !actor.hasCondition?.("broken")) await actor.increaseCondition?.("broken");
+    else if (!broken && actor.hasCondition?.("broken")) await actor.decreaseCondition?.("broken", { forceRemove: true });
+    try {
+        await actor.toggleStatusEffect?.("dead", { active: condition === "destroyed", overlay: true });
+    } catch (error) {
+        console.warn(`${MODULE_ID} | the destroyed marker on ${token.name}:`, error);
+    }
+}
+
 // Its condition from these Hit Points, kept on it, its token and its wall.
 async function settle(entry, hp) {
     const { holder, wall, token, data, stats } = entry;
@@ -202,17 +217,7 @@ async function settle(entry, hp) {
     const changes = {};
     if (holder === wall) changes.hp = hp >= stats.hp ? null : hp;
     if (condition !== data.condition) {
-        const actor = token?.actor;
-        const broken = condition !== "intact";
-        if (actor) {
-            if (broken && !actor.hasCondition?.("broken")) await actor.increaseCondition?.("broken");
-            else if (!broken && actor.hasCondition?.("broken")) await actor.decreaseCondition?.("broken", { forceRemove: true });
-            try {
-                await actor.toggleStatusEffect?.("dead", { active: condition === "destroyed", overlay: true });
-            } catch (error) {
-                console.warn(`${MODULE_ID} | the destroyed marker on ${token.name}:`, error);
-            }
-        }
+        await markActor(token, condition);
         const wasLocked = Boolean(wall?.door && wall.ds === DOOR.LOCKED);
         // (Suite review 12-20: what it blocked, kept, and the wall's own change in one update with it — a chat line failing after can't lose
         // it; the line after, and only a line.)
@@ -290,28 +295,44 @@ async function reconcileStructureWall(wall) {
     if (!data?.on) {
         if (tokens.length) await wall.parent.deleteEmbeddedDocuments("Token", tokens.map((token) => token.id));
         if (data?.saved) await wall.update({ ...data.saved, ...prefixed({ saved: null, condition: "intact", hp: null }) });
+        if ([...(wall.parent?.tokens ?? [])].some((token) => flagOf(token)?.wall === wall.id)) await tellGM(wall, "its token couldn't be removed; delete it by hand");
         return;
     }
     const entry = structureRecord(wall);
-    const token = entry?.token;
-    if (!token?.actor) return;
-    const attributes = token.actor.system?.attributes ?? {};
+    if (!entry) return;
+    // (Its tokens made for what it is now, and those made for what it was: a new one made — the damage taken carried over — before the old
+    // ones go, each step checked; a step that fails stops there, the GMs told, and the next edit tries again from where it stands.)
     const key = `${entry.data.kind}|${entry.data.material ?? ""}`;
-    const made = token.actor.getFlag?.(MODULE_ID, "structureKind") ?? token.actor.flags?.[MODULE_ID]?.structureKind ?? null;
-    const oldMax = Number(attributes.hp?.max) || 0;
-    const stale = made !== key || oldMax !== entry.stats.hp || Number(attributes.hardness) !== entry.stats.hardness;
-    if (stale) {
-        const taken = Math.max(0, oldMax - (Number(attributes.hp?.value) || 0));
+    const fits = (token) => {
+        const attributes = token.actor?.system?.attributes ?? {};
+        const made = token.actor?.getFlag?.(MODULE_ID, "structureKind") ?? token.actor?.flags?.[MODULE_ID]?.structureKind ?? null;
+        return made === key && Number(attributes.hp?.max) === entry.stats.hp && Number(attributes.hardness) === entry.stats.hardness;
+    };
+    let current = tokens.find(fits) ?? null;
+    const stale = tokens.filter((token) => token !== current);
+    if (!current && stale.length) {
+        const old = stale[0].actor?.system?.attributes ?? {};
+        const taken = Math.max(0, (Number(old.hp?.max) || 0) - (Number(old.hp?.value) || 0));
         const hp = Math.max(0, entry.stats.hp - taken);
-        await wall.parent.deleteEmbeddedDocuments("Token", tokens.map((each) => each.id));
-        await wall.update(prefixed({ hp: hp >= entry.stats.hp ? null : hp }));
-        await ensureToken(structureRecord(wall));
-        const now = structureRecord(wall);
-        if (now) await settle(now, hitPointsOf(now).value);
-        return;
+        current = await ensureToken({ ...entry, token: null, data: { ...entry.data, hp } }).catch((error) => (console.warn(`${MODULE_ID} |`, error), null));
+        if (!current || ![...(wall.parent?.tokens ?? [])].includes(current)) return tellGM(wall, "its token couldn't be remade for its new settings; the old one stays");
     }
+    if (stale.length) {
+        await wall.parent.deleteEmbeddedDocuments("Token", stale.map((token) => token.id)).catch(() => null);
+        if ([...(wall.parent?.tokens ?? [])].some((token) => stale.includes(token))) return tellGM(wall, "its old token couldn't be removed; delete it by hand");
+    }
+    if (!current?.actor) return;
     const ac = Number.isFinite(Number(entry.data.ac)) && entry.data.ac !== null && entry.data.ac !== "" ? Number(entry.data.ac) : STRUCTURE_AC;
-    if (Number(attributes.ac?.value) !== ac) await token.actor.update({ "system.attributes.ac.value": ac });
+    if (Number(current.actor.system?.attributes?.ac?.value) !== ac) await current.actor.update({ "system.attributes.ac.value": ac });
+    // (Its condition against its numbers now — a Broken Threshold changed alone too —, and its token's markers with it.)
+    const now = structureRecord(wall);
+    if (!now || now.token !== current) return;
+    await settle(now, hitPointsOf(now).value);
+    await markActor(current, structureRecord(wall)?.data.condition ?? now.data.condition);
+}
+
+async function tellGM(wall, what) {
+    await noteToGM(`<p>A breakable wall's settings changed, but ${escapeHTML(what)}.</p>`, { title: "Structure" }).catch(() => null);
 }
 
 // A wall gone: any structure token of it with it (breakable or no longer — suite review 12-20).
