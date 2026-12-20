@@ -84,58 +84,98 @@ async function turnEnd(combat, combatant, round) {
 export async function onWorldTime(worldTime) {
     if (!isActiveGM()) return;
     const scenes = new Set([game.scenes.active, game.combat?.scene].filter(Boolean));
-    for (const scene of scenes) await safely(() => tickScene(scene, worldTime));
+    for (const scene of scenes) await tickScene(scene, worldTime);
 }
 
 // (Nothing set on a scene and no one buried there: nothing to do, and nothing written to it.)
 const quiet = (scene) => !scene.getFlag(MODULE_ID, FLAG) && ![...scene.tokens].some((token) => (token.actor?.itemTypes?.effect ?? []).some((effect) => effect.flags?.[MODULE_ID]?.buried));
 
-export async function tickScene(scene, now) {
+// (One tick at a time for each scene, each reading the clock fresh: two world-time updates at once count an interval once. Suite review
+// 12-20. Shared by every copy of the script in a page.)
+const SCENE_TICKS = (globalThis[Symbol.for(`${MODULE_ID}.sceneTicks`)] ??= new Map());
+export function tickScene(scene, now) {
+    const key = scene?.uuid ?? scene?.id;
+    const next = (SCENE_TICKS.get(key) ?? Promise.resolve()).then(() => safely(() => tickSceneNow(scene, now)));
+    SCENE_TICKS.set(key, next);
+    return next;
+}
+
+// What the clock brought is worked out, then written with the clock in one update as the scene's pending cards (the creatures by uuid);
+// each card is posted, and taken off the list once it's out. A post that fails stays on it, and goes out at the next tick. A jump longer
+// than the GM's setting ("askAfter") leaves every card — lightning's too — for the GM to apply.
+async function tickSceneNow(scene, now) {
     if (quiet(scene)) return;
     const data = sceneData(scene);
     const from = data.clock ?? now;
-    await scene.setFlag(MODULE_ID, FLAG, { ...data, clock: now });
-    if (!(now > from)) return;
+    const pending = [...data.pending];
+    if (now > from) pending.push(...dueCards(scene, data, from, now));
+    await scene.setFlag(MODULE_ID, FLAG, { ...data, clock: Math.max(now, from), pending });
+    await postPending(scene);
+    if (now > from) await travelFatigue(scene, sceneState(scene), now);
+}
+
+function dueCards(scene, data, from, now) {
     const state = sceneState(scene);
     const long = now - from > Number(game.settings.get(MODULE_ID, "askAfter") || 3600);
-    // (Hits of a kind grouped: one card each, its damage rolled once for all the creatures it hits.)
+    const notes = long ? [`${Math.round((now - from) / 60)} minutes passed at once: the GM applies it.`] : [];
+    const uuid = (token) => (token.document ?? token).uuid;
+    // (Hits of a kind grouped: one card each, its damage rolled once for all the creatures it hits — each hit its own roll and its own
+    // application, so a resistance counts against every one.)
     const groups = new Map();
+    const add = (key, hit, token) => {
+        if (!groups.has(key)) groups.set(key, { ...hit, tokens: [] });
+        groups.get(key).tokens.push(uuid(token));
+    };
+    const cards = [];
     for (const token of livingTokens(scene)) {
         const creature = creatureOf(token, scene);
-        for (const hit of clockDamage(state, creature, { from, to: now, since: data.since })) {
-            const key = `${hit.label}|${hit.category}|${hit.type}|${hit.count}`;
-            if (!groups.has(key)) groups.set(key, { ...hit, tokens: [] });
-            groups.get(key).tokens.push(token);
-        }
+        for (const hit of clockDamage(state, creature, { from, to: now, since: data.since })) add(`${hit.label}|${hit.category}|${hit.type}|${hit.count}`, hit, token);
         for (const chance of lightningChances(state, creature, { from, to: now, since: data.since })) {
-            let struck = false;
-            for (let minute = 0; minute < chance.count && !struck; minute++) struck = Math.floor(Math.random() * chance.chance) === 0;
-            if (struck) await strike(token, chance);
+            let strikes = 0;
+            for (let minute = 0; minute < chance.count; minute++) if (Math.floor(Math.random() * chance.chance) === 0) strikes++;
+            if (!strikes) continue;
+            const card = disasterCard("lightning", { category: chance.category, ...(chance.dc ? { save: true, dc: chance.dc } : {}) });
+            cards.push({
+                card: { ...card, title: `${chance.label}: lightning strikes ${token.name}${strikes > 1 ? ` (${strikes} times)` : ""}`, damage: repeat(card.damage, strikes), perHit: strikes > 1, notes: [...(card.notes ?? []), ...notes] },
+                tokens: [uuid(token)],
+                apply: !card.check && !long
+            });
         }
     }
-    for (const { token, hits } of burialHits(scene, from, now)) for (const hit of hits) {
-        const key = `${hit.label}|${hit.category}|${hit.type}|${hit.count}|${token.id}`;
-        groups.set(key, { ...hit, tokens: [token] });
-    }
-    for (const group of groups.values()) {
-        const message = await postCard({
+    for (const { token, hits } of burialHits(scene, from, now)) for (const hit of hits) add(`${hit.label}|${hit.category}|${hit.type}|${hit.count}|${token.id}`, hit, token);
+    for (const group of [...groups.values()].reverse()) cards.unshift({
+        card: {
             key: "clock",
             title: `${group.label}${group.count > 1 ? ` (${group.count} times)` : ""}`,
             check: null,
-            damage: [{ formula: group.formula ?? categoryDice(group.category, null, { times: group.count }), type: group.type }],
+            damage: repeat([{ formula: categoryDice(group.category), type: group.type }], group.count),
+            perHit: group.count > 1,
             automatic: { damage: 1 },
-            notes: long ? [`${Math.round((now - from) / 60)} minutes passed at once: the GM applies it.`] : []
-        }, group.tokens);
-        if (!long && message) await applyCard(message);
-    }
-    await travelFatigue(scene, state, now);
+            notes
+        },
+        tokens: group.tokens,
+        apply: !long
+    });
+    return cards;
 }
+const repeat = (parts, times) => Array.from({ length: Math.max(1, times) }, () => parts).flat();
 
-// Struck by lightning: the card for that creature (a basic save only when the GM gave the storm a DC).
-async function strike(token, chance) {
-    const card = disasterCard("lightning", { category: chance.category, ...(chance.dc ? { save: true, dc: chance.dc } : {}) });
-    const message = await postCard({ ...card, title: `${chance.label}: lightning strikes ${token.name}` }, [token]);
-    if (!card.check && message) await applyCard(message);
+async function postPending(scene) {
+    for (const entry of [...sceneData(scene).pending]) {
+        const tokens = (await Promise.all(entry.tokens.map((uuid) => fromUuid(uuid).catch(() => null)))).filter((token) => token?.actor).map((token) => token.object ?? token);
+        let posted = null;
+        try {
+            posted = tokens.length ? await postCard(entry.card, tokens, { all: true }) : [];
+        } catch (error) {
+            console.warn(`${MODULE_ID} | ${entry.card.title} couldn't be posted; it goes out at the next tick.`, error);
+            return;
+        }
+        if (tokens.length && !posted?.length) return;
+        const left = sceneData(scene).pending;
+        const at = left.findIndex((other) => JSON.stringify(other) === JSON.stringify(entry));
+        await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending: left.filter((_, index) => index !== at) });
+        if (entry.apply) for (const message of posted) await applyCard(message);
+    }
 }
 
 // On a journey, fatigued after the hours the weather allows (the PCs — characters, however they're owned; once each journey).

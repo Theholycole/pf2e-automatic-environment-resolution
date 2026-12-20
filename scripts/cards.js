@@ -33,7 +33,8 @@ const fresh = (message) => game.messages?.get?.(message?.id) ?? message;
 // was private). bind: what each creature must still be for its save to stand — { suffocating: effect id } (scripts/breath.js).
 // (Suite review 12-20: a creature the GM has hidden goes on a card of its own, whispered to the GMs; a linked actor's second token is the
 // same creature and gets no second row; each row keeps its token, scene and actor, checked again at its roll and at Apply.)
-export async function postCard(card, tokens, { speaker = "Environment", whisper = false } = {}) {
+// (all: every card it made — the public one and the GMs' — rather than the first.)
+export async function postCard(card, tokens, { speaker = "Environment", whisper = false, all = false } = {}) {
     const seen = new Set();
     const creatures = tokens.filter((token) => {
         const doc = token?.document ?? token;
@@ -56,9 +57,10 @@ export async function postCard(card, tokens, { speaker = "Environment", whisper 
     if (shown.length || !secret.length) made = await postOne(card, shown, rolled, { speaker, whisper: null });
     if (secret.length) {
         const quiet = await postOne(card, secret, rolled, { speaker, whisper: gmIds() });
+        if (all) return [made, quiet].filter(Boolean);
         made ??= quiet;
     }
-    return made;
+    return all ? [made].filter(Boolean) : made;
 }
 
 async function postOne(card, tokens, rolled, { speaker, whisper }) {
@@ -197,20 +199,21 @@ export async function onRollMessage(message) {
 // The card written: its rows whose creatures the GM has since hidden moved off a card the players see, to one of the GMs' own.
 async function writeCard(message, next) {
     let state = next;
+    let whisper = null;
+    // (A creature on a public card hidden since: the whole card the GMs', in the same update — its rows as they were, nothing split off
+    // that a failed write could lose or double. Suite review 12-20.)
     if (!message.whisper?.length && !state.secret) {
-        const moved = [];
         for (const target of state.targets) {
             if (target.applied || target.gone) continue;
             const token = await fromUuid(target.tokenUuid).catch(() => null);
-            if (hiddenOf(token)) moved.push(target);
-        }
-        if (moved.length) {
-            state = { ...state, targets: state.targets.filter((target) => !moved.includes(target)) };
-            const quiet = { ...next, secret: true, targets: moved.map((target, index) => ({ ...target, id: `t${index}`, claim: target.claim ?? null })) };
-            await ChatMessage.create({ content: cardHTML(quiet), speaker: message.speaker ?? { alias: "Environment" }, whisper: gmIds(), flags: { [MODULE_ID]: { [CARD]: quiet } } });
+            if (hiddenOf(token)) {
+                state = { ...state, secret: true };
+                whisper = gmIds();
+                break;
+            }
         }
     }
-    const written = await message.update({ content: cardHTML(state), [`flags.${MODULE_ID}.${CARD}`]: state });
+    const written = await message.update({ content: cardHTML(state), [`flags.${MODULE_ID}.${CARD}`]: state, ...(whisper ? { whisper } : {}) });
     return written ? state : null;
 }
 
@@ -271,11 +274,20 @@ export async function applyCard(message) {
                 uncertain.push(`${target.name}: its claim didn't save, so nothing was applied`);
                 continue;
             }
+            // (Its creature looked at again once claimed, right before anything is done: one gone meanwhile closed, nothing written to
+            // whatever stands there now.)
+            const then = await creatureNow(state, target);
+            if (then.gone && !then.over) {
+                const latest = cardOf(fresh(message));
+                const closed = await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, gone: then.gone, claim: null } : entry)) }).catch(() => null);
+                if (!closed) uncertain.push(`${target.name}: ${then.gone}, and the card couldn't close its row`);
+                continue;
+            }
             const row = target.degree === "automatic" ? state.automatic : state.degrees?.[target.degree];
             // (Rolled while it still suffocated, applied after it breathes again: that degree stands — the GMs told.)
             if (now.over) await noteToGM(`<p>${escapeHTML(target.name)}: ${escapeHTML(DEGREES[target.degree] ?? target.degree)} rolled on ${escapeHTML(state.title)} before ${escapeHTML(now.gone)}; applied as rolled.</p>`, { title: state.title }).catch(() => null);
             try {
-                if (row) await privately(now.token, state.secret, () => applyRow(now.token, row, state));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state));
             } catch (error) {
                 console.error(`${MODULE_ID} | ${state.title} on ${target.name}:`, error);
                 uncertain.push(`${target.name}: ${error.message}`);
@@ -307,8 +319,10 @@ async function applyRow(token, row, state) {
         await noteToGM(`<p>${escapeHTML(token.name)}'s fall: ${fallFeet} feet, ${fall.damage ? `${fall.feet === fallFeet ? "" : `as if ${fall.feet}, `}${fall.damage} damage` : "no damage"}${reduced ? ` (${reduced})` : ""} (${escapeHTML(fall.by)}).</p>`, { title: "Falling" });
     }
     const live = parts.filter((part) => !part.startsWith("0["));
-    if (live.length) {
-        const DamageRoll = (CONFIG.Dice?.rolls ?? []).find((roll) => roll?.name === "DamageRoll");
+    const DamageRoll = (CONFIG.Dice?.rolls ?? []).find((roll) => roll?.name === "DamageRoll");
+    // (The clock's hits, several on one card: each applied on its own, its resistance with it — suite review 12-20.)
+    if (state.perHit) for (const part of live) await actor.applyDamage({ damage: await new DamageRoll(part).evaluate(), token });
+    else if (live.length) {
         const roll = await new DamageRoll(live.length === 1 ? live[0] : `{${live.join(",")}}`).evaluate();
         await actor.applyDamage({ damage: roll, token });
     }

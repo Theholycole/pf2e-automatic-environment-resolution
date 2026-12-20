@@ -11,10 +11,10 @@ export const isActiveGM = () => game.users.activeGM?.isSelf ?? game.user.isGM;
 export const escapeHTML = (text) => String(text ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
 // The scene's environment: { state (the GM's toggles, raw), since: { toggle: worldTime it started }, clock (the world time last ticked),
-// sheltered: [token ids] }.
+// sheltered: [token ids], fatigued: [token ids fatigued this journey], pending: [the clock's cards not yet posted] }.
 export function sceneData(scene) {
     const data = scene?.getFlag?.(MODULE_ID, FLAG) ?? {};
-    return { state: data.state ?? {}, since: data.since ?? {}, clock: Number.isFinite(data.clock) ? data.clock : null, sheltered: data.sheltered ?? [] };
+    return { state: data.state ?? {}, since: data.since ?? {}, clock: Number.isFinite(data.clock) ? data.clock : null, sheltered: data.sheltered ?? [], fatigued: data.fatigued ?? [], pending: data.pending ?? [] };
 }
 export const sceneState = (scene) => normalizeState(sceneData(scene).state);
 
@@ -39,7 +39,9 @@ export async function setSceneState(scene, raw) {
         since[key] = on ? before.since[key] ?? now : null;
     }
     // (The clock from now: the module ticks it as the world's moves, so nothing is lost; an old one would count weather that wasn't there.)
-    return scene.setFlag(MODULE_ID, FLAG, { ...before, state, since, clock: now });
+    // (Travel fatigue's ledger — each PC once a journey — kept for the same journey, cleared for a new one or none. Suite review 12-20.)
+    const journey = state.travel?.on && before.state.travel?.on && Number(before.state.travel.since) === state.travel.since;
+    return scene.setFlag(MODULE_ID, FLAG, { ...before, state, since, clock: now, fatigued: journey ? before.fatigued : [] });
 }
 
 export async function setSheltered(scene, tokenIds) {

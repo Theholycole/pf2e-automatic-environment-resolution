@@ -226,7 +226,8 @@ async function settle(entry, hp) {
                 Object.assign(wallChanges, saved);
                 saved = null;
             }
-            if (condition === "broken" && wall.door && wall.ds === DOOR.LOCKED) wallChanges.ds = DOOR.CLOSED;
+            // (Broken, its lock no longer holds — read from what the wall will be, a destroyed door's saved fields too. Suite review 12-20.)
+            if (condition === "broken" && (wallChanges.door ?? wall.door) && (wallChanges.ds ?? wall.ds) === DOOR.LOCKED) wallChanges.ds = DOOR.CLOSED;
         }
         Object.assign(changes, { condition, saved });
         if (holder === wall) await wall.update({ ...wallChanges, ...prefixed(changes) });

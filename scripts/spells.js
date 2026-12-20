@@ -28,8 +28,9 @@ export async function onSpellCast(message) {
     if ((spell.system?.traits?.value ?? []).includes("attack")) return;
     const targets = [...(message.author?.targets ?? [])].map((token) => token.document ?? token).filter((token) => token?.actor && token.actor !== message.actor && token.parent === caster.parent);
     const lines = [];
-    // (Suite review 12-20: a hidden creature's line, or every line of a private cast, the GMs' only.)
-    const quiet = [];
+    // (Suite review 12-20: a hidden creature's line the GMs' only; a private cast's other lines its own audience's.)
+    const hiddenLines = [];
+    const privateLines = [];
     const misses = [];
     const privateCast = sourceAudience(message, [caster]);
     for (const target of targets) {
@@ -39,20 +40,18 @@ export async function onSpellCast(message) {
         const roll = await new Roll("1d20").evaluate();
         const hit = roll.total >= check.dc;
         if (!hit) misses.push(target.actor.uuid);
-        (privateCast.length || target.hidden ? quiet : lines).push(`<p>${escapeHTML(target.name)} — ${escapeHTML(check.why)}: flat check DC ${check.dc} — <strong>${roll.total}</strong>. ${hit ? "The spell can target it." : `${escapeHTML(spell.name)} fails to affect it.`}</p>`);
+        (target.hidden ? hiddenLines : privateCast.length ? privateLines : lines).push(`<p>${escapeHTML(target.name)} — ${escapeHTML(check.why)}: flat check DC ${check.dc} — <strong>${roll.total}</strong>. ${hit ? "The spell can target it." : `${escapeHTML(spell.name)} fails to affect it.`}</p>`);
     }
-    if (!lines.length && !quiet.length) return;
+    const gms = game.users.filter((user) => user.isGM).map((user) => user.id);
+    const posts = [[lines, []], [privateLines, privateCast], [hiddenLines, gms]].filter(([list]) => list.length);
+    if (!posts.length) return;
     const spellModule = game.modules.get(SPELL_ID)?.active;
     const note = misses.length && !spellModule ? "<p class=\"pf2e-env-note\">Leave the creatures it fails to affect out of the spell.</p>" : "";
-    if (lines.length) await ChatMessage.create({
-        content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(spell.name)}</header>${lines.join("")}${quiet.length ? "" : note}</div>`,
+    // (The note in the most private of them.)
+    for (const [index, [list, whisper]] of posts.entries()) await ChatMessage.create({
+        content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(spell.name)}</header>${list.join("")}${index === posts.length - 1 ? note : ""}</div>`,
         speaker: { alias: "Environment" },
-        flags: { [MODULE_ID]: { spellCast: message.id } }
-    });
-    if (quiet.length) await ChatMessage.create({
-        content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(spell.name)}</header>${quiet.join("")}${note}</div>`,
-        speaker: { alias: "Environment" },
-        whisper: privateCast.length ? privateCast : game.users.filter((user) => user.isGM).map((user) => user.id),
+        ...(whisper.length ? { whisper } : {}),
         flags: { [MODULE_ID]: { spellCast: message.id } }
     });
     if (misses.length && spellModule) await keepMisses(message, misses);

@@ -8,9 +8,10 @@ import { effectiveWeather, flatCheckFor, rangedInWind } from "../../pf2e-resolut
 const ATTACKS = new Set(["attack-roll", "spell-attack-roll"]);
 const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
 // Who may see a line about this message and these tokens: [] for everyone, else the user ids.
+// (A creature the GM has hidden comes first: the GMs' only, whoever the source was whispered to.)
 export function sourceAudience(message, tokens = []) {
-    if (message?.whisper?.length) return [...new Set([...message.whisper, ...gmIds()])];
     if (message?.blind || tokens.some((token) => (token?.document ?? token)?.hidden)) return gmIds();
+    if (message?.whisper?.length) return [...new Set([...message.whisper, ...gmIds()])];
     return [];
 }
 

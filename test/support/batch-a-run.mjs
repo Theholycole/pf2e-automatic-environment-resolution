@@ -130,8 +130,7 @@ for (const mode of ["before", "after"]) {
     const later = token(s, "Later"), m2 = await fire([seen, later]);
     later.hidden = true;
     await applyCard(m2);
-    const moved = [...messages.values()].filter((message) => cardOf(message)?.title === "Fire").at(-1);
-    out.hiddenLater = { publicNames: cardOf(m2).targets.map((row) => row.name), publicHasLater: /Later/.test(m2.content + JSON.stringify(m2.flags)), movedWhisper: moved.whisper, movedNames: cardOf(moved).targets.map((row) => row.name), laterHp: later.actor.hp };
+    out.hiddenLater = { whisper: m2.whisper, secret: cardOf(m2).secret ?? false, names: cardOf(m2).targets.map((row) => row.name), hp: [seen.actor.hp, later.actor.hp] };
     void m;
 }
 {
@@ -172,15 +171,49 @@ for (const mode of ["before", "after"]) {
     onPreCreateMessage(outside, { speaker: { token: hidden.id } });
     out.damageMessage = { inside, outside: whispered === "outside" ? "changed" : "left" };
 }
+// Astra's edges on 42781c1: a token's actor swapped while its row is claimed; a creature hidden after posting, with the hidden write
+// vetoed (null) either way; a whispered source with a hidden target; one short clock tick on a visible and a hidden creature.
+{
+    const s = scene(), t = token(s), old = t.actor, other = token(s, "B"), m = await fire([t]), update = m.update.bind(m);
+    m.update = async (changes) => { t.actor = other.actor; return update(changes); };
+    await applyCard(m);
+    m.update = update;
+    out.swap = { original: old.hp, replacement: other.actor.hp, gone: cardOf(m).targets[0].gone ?? null, applied: cardOf(m).targets[0].applied };
+}
+for (const mode of ["normal", "nullCreate", "nullUpdate"]) {
+    const s = scene(), a = token(s), b = token(s, "B"), m = await fire([a, b]), update = m.update, create = ChatMessage.create;
+    b.hidden = true;
+    if (mode === "nullCreate") ChatMessage.create = async () => null;
+    if (mode === "nullUpdate") m.update = async () => null;
+    await applyCard(m);
+    ChatMessage.create = create; m.update = update;
+    b.hidden = false;
+    await applyCard(m);
+    out[`hide:${mode}`] = { hp: [a.actor.hp, b.actor.hp], cards: [...messages.values()].filter((message) => cardOf(message)?.targets.some((row) => row.tokenUuid === b.uuid)).length };
+}
+{
+    const mist = scene({ fog: { level: "moderate" } }), mage = token(mist, "Mage"), seen = token(mist, "Seen target"), hidden = token(mist, "Hidden target");
+    mage.distanceTo = () => 40; hidden.hidden = true;
+    const before = messages.size;
+    await onSpellCast({ id: "cast2", whisper: ["p"], token: mage, actor: mage.actor, item: { name: "Spell", system: { target: { value: "2 creatures" } } }, author: { targets: [seen, hidden] }, flags: { pf2e: { casting: {}, origin: { type: "spell" } } } });
+    out.spellWhispered = [...messages.values()].slice(before).map((message) => ({ whisper: message.whisper, seen: /Seen target/.test(message.content), hidden: /Hidden target/.test(message.content) }));
+}
+{
+    const s = scene({ ash: { level: "light", chance: 1000 } }), a = token(s), b = token(s, "Secret");
+    b.hidden = true;
+    const { tickScene } = await get("ticks");
+    await tickScene(s, 60);
+    out.mixedTick = { hp: [a.actor.hp, b.actor.hp], whispers: [...messages.values()].filter((message) => cardOf(message)?.key === "clock").map((message) => message.whisper) };
+}
 // Standards 1: a door destroyed while its chat line fails, read back as stored (a reload), then repaired; replaced while destroyed.
-for (const fail of [false, true]) {
+for (const fail of [false, true, "partial"]) {
     const room = scene(), door = doc({ parent: room, documentName: "Wall", door: 1, ds: 2, sight: 20, light: 20, move: 20, sound: 20, flags: { [MODULE]: { structure: { on: true, kind: "door-wood", condition: "intact" } } } });
     room.walls = new Map([[door.id, door]]);
     const z = token(room, "Door");
     z.flags[MODULE].structure = { wall: door.id };
     z.actor.token = z; z.actor.system.attributes.hp.value = 0;
     const create = ChatMessage.create, warn = console.warn;
-    if (fail) {
+    if (fail === true) {
         ChatMessage.create = async () => { throw new Error("deliberate chat failure"); };
         console.warn = () => {};
     }
@@ -190,8 +223,16 @@ for (const fail of [false, true]) {
     console.warn = warn;
     const stored = JSON.parse(JSON.stringify(door.flags[MODULE].structure));
     const destroyed = { move: door.move, door: door.door, saved: stored.saved };
+    // ("partial": back to 1 Hit Point instead — broken, its saved fields back but the lock no longer holding.)
+    if (fail === "partial") {
+        z.actor.system.attributes.hp.value = 1;
+        onStructureActor(z.actor, {});
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        out["door:partial"] = { condition: door.flags[MODULE].structure.condition, move: door.move, door: door.door, ds: door.ds };
+        continue;
+    }
     await repairStructure(door);
-    z.actor.system.attributes.hp.value = 20;
+    z.actor.system.attributes.hp.value = 1000;
     onStructureActor(z.actor, {});
     await new Promise((resolve) => setTimeout(resolve, 60));
     out[`door:${fail ? "chat failed" : "control"}`] = { destroyed, repaired: { move: door.move, door: door.door, ds: door.ds } };

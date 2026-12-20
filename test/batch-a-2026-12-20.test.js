@@ -13,6 +13,7 @@ test("a destroyed door keeps what it blocked though its chat line fails, and is 
         assert.deepEqual(out[key].destroyed, { move: 0, door: 0, saved: { move: 20, sight: 20, light: 20, sound: 20, door: 1, ds: 2 } }, key);
         assert.deepEqual(out[key].repaired, { move: 20, door: 1, ds: 2 }, key);
     }
+    assert.deepEqual(out["door:partial"], { condition: "broken", move: 20, door: 1, ds: 0 });
     assert.equal(out.placeError, undefined);
     assert.deepEqual(out.replaced, { move: 20, sight: 20, saved: null, condition: "intact" });
 });
@@ -41,9 +42,17 @@ test("suffocation: breathing again before its roll ends the card; a critical fai
 
 test("hidden creatures: their own card for the GMs, a row moved there when hidden later; private and hidden attacks and spells; weather damage", () => {
     assert.deepEqual(out.hiddenSplit, [{ whisper: [], names: ["Seen"], secretInPublic: false }, { whisper: ["gm"], names: ["Secret"], secretInPublic: false }]);
-    assert.deepEqual(out.hiddenLater, { publicNames: ["Seen"], publicHasLater: false, movedWhisper: ["gm"], movedNames: ["Later"], laterHp: 50 });
+    assert.deepEqual(out.hiddenLater, { whisper: ["gm"], secret: true, names: ["Seen", "Later"], hp: [40, 40] });
     assert.deepEqual([out.attackHidden, out.attackPrivate, out.attackPublic], [["gm"], ["gm"], []]);
     assert.deepEqual(out.spellSplit, [{ whisper: [], seen: true, hidden: false }, { whisper: ["gm"], seen: false, hidden: true }]);
     assert.equal(out.weatherRoll.rollMode, "gmroll");
     assert.deepEqual(out.damageMessage, { inside: ["gm"], outside: "left" });
+});
+
+test("Astra's edges on 42781c1: a swapped actor closed after its claim; hiding after posting under vetoed writes; hidden before a whispered source; a mixed short tick", () => {
+    assert.deepEqual(out.swap, { original: 50, replacement: 50, gone: "its token now carries another creature", applied: false });
+    for (const mode of ["normal", "nullCreate", "nullUpdate"]) assert.deepEqual(out[`hide:${mode}`].hp, [40, 40], mode);
+    for (const mode of ["normal", "nullCreate", "nullUpdate"]) assert.equal(out[`hide:${mode}`].cards, 1, mode);
+    assert.deepEqual(out.spellWhispered, [{ whisper: ["p", "gm"], seen: true, hidden: false }, { whisper: ["gm"], seen: false, hidden: true }]);
+    assert.deepEqual(out.mixedTick, { hp: [40, 40], whispers: [[], ["gm"]] });
 });
