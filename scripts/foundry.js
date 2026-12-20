@@ -144,14 +144,35 @@ export function creatureOf(token, scene = token?.parent) {
 // The DamageRoll class PF2e registers.
 export const damageRollClass = () => (CONFIG.Dice?.rolls ?? []).find((roll) => roll?.name === "DamageRoll");
 
+// PF2e's damage message for a creature the GM has hidden (or a private card's): to the GMs. (Suite review 12-20.)
+const PRIVATE = (globalThis[Symbol.for(`${MODULE_ID}.privateDamage`)] ??= new Set());
+export async function privately(token, secret, task) {
+    const doc = token?.document ?? token;
+    const quiet = Boolean(secret || Boolean(doc?.hidden));
+    if (!quiet || !doc?.id) return task();
+    PRIVATE.add(doc.id);
+    try {
+        return await task();
+    } finally {
+        PRIVATE.delete(doc.id);
+    }
+}
+export function onPreCreateMessage(message, data) {
+    const tokenId = data?.speaker?.token ?? message?.speaker?.token;
+    if (!tokenId || !PRIVATE.has(tokenId) || (data?.whisper ?? []).length) return;
+    message.updateSource?.({ whisper: game.users.filter((user) => user.isGM).map((user) => user.id) });
+}
+
 // Damage of one type rolled and applied through PF2e (its resistances, weaknesses and immunities): the roll.
 export async function dealDamage(token, formula, type, { label = "Environment", persistent = false } = {}) {
     const actor = token?.actor;
     if (!actor || !formula) return null;
     const DamageRoll = damageRollClass();
     const roll = await new DamageRoll(`(${formula})[${persistent ? `persistent,${type}` : type}]`).evaluate();
-    await roll.toMessage({ speaker: { alias: label }, flavor: `<strong>${escapeHTML(label)}</strong>: ${escapeHTML(token.name)}` });
-    await actor.applyDamage({ damage: roll, token: token.document ?? token });
+    // (A creature the GM has hidden: its roll and PF2e's damage message the GMs' — suite review 12-20.)
+    const hidden = Boolean((token.document ?? token)?.hidden);
+    await roll.toMessage({ speaker: { alias: label }, flavor: `<strong>${escapeHTML(label)}</strong>: ${escapeHTML(token.name)}` }, hidden ? { rollMode: "gmroll" } : {});
+    await privately(token, false, () => actor.applyDamage({ damage: roll, token: token.document ?? token }));
     return roll;
 }
 

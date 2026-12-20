@@ -7,7 +7,7 @@ import { FLAG, MODULE_ID, isActiveGM, sceneData, sceneState, setSceneState } fro
 import { EnvironmentApp } from "./panel.js";
 import { clearActor, syncScene, syncToken } from "./sync.js";
 import { onAttackMessage } from "./attacks.js";
-import { bindCard, onRollMessage, postCard } from "./cards.js";
+import { bindCard, onCardRequest, onPreCreateMessage, onRollMessage, postCard } from "./cards.js";
 import { onBreathMessage } from "./breath.js";
 import { onTurnEnd, onTurnStart, onWorldTime } from "./ticks.js";
 import { migrateRegions, regionEvent, setRegionFeature, setSceneGround } from "./regions.js";
@@ -174,8 +174,12 @@ Hooks.on("createChatMessage", (message) => {
     onBreathMessage(message).catch((error) => console.error(`${MODULE_ID} |`, error));
     onSpellCast(message).catch((error) => console.error(`${MODULE_ID} |`, error));
     onStructureRequest(message).catch((error) => console.error(`${MODULE_ID} |`, error));
+    // (Another GM's Apply, for the active GM's client — scripts/cards.js.)
+    onCardRequest(message).catch((error) => console.error(`${MODULE_ID} |`, error));
 });
 Hooks.on("renderChatMessageHTML", (message, html) => bindCard(message, html));
+// (PF2e's damage message for a creature the GM has hidden, while the module applies it: to the GMs — scripts/cards.js.)
+Hooks.on("preCreateChatMessage", (message, data) => onPreCreateMessage(message, data));
 
 // The GM's way in: a button on the combat tracker, and one among the token tools.
 Hooks.on("renderCombatTracker", (app, html) => {

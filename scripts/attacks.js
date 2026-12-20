@@ -6,6 +6,13 @@ import { MODULE_ID, creatureOf, distanceBetween, escapeHTML, isActiveGM, sceneSt
 import { effectiveWeather, flatCheckFor, rangedInWind } from "../../pf2e-resolution-core/src/environment/weather.js";
 
 const ATTACKS = new Set(["attack-roll", "spell-attack-roll"]);
+const gmIds = () => game.users.filter((user) => user.isGM).map((user) => user.id);
+// Who may see a line about this message and these tokens: [] for everyone, else the user ids.
+export function sourceAudience(message, tokens = []) {
+    if (message?.whisper?.length) return [...new Set([...message.whisper, ...gmIds()])];
+    if (message?.blind || tokens.some((token) => (token?.document ?? token)?.hidden)) return gmIds();
+    return [];
+}
 
 export async function onAttackMessage(message) {
     if (!isActiveGM()) return;
@@ -20,6 +27,8 @@ export async function onAttackMessage(message) {
     const options = new Set(context.options ?? []);
     const domains = new Set(context.domains ?? []);
     const lines = [];
+    // (Suite review 12-20: as private as its source — a GM's whispered or blind roll —, and the GMs' when either creature is hidden by the GM.)
+    const whisper = sourceAudience(message, [attacker, target]);
     const ranged = domains.has("ranged-strike-attack-roll") || (context.type === "attack-roll" && options.has("item:ranged"));
     const physical = context.type === "attack-roll" && !options.has("item:trait:impulse");
 
@@ -34,19 +43,20 @@ export async function onAttackMessage(message) {
         const strike = context.type === "attack-roll";
         // (A miss needs no flat check.)
         const missed = ["failure", "criticalFailure"].includes(context.outcome);
-        if (check && !missed && (strike || !concealedByWeather || check.dc === 11)) lines.push(await flatCheckLine(check, attacker));
+        if (check && !missed && (strike || !concealedByWeather || check.dc === 11)) lines.push(await flatCheckLine(check, attacker, whisper));
     }
     if (!lines.length) return;
     await ChatMessage.create({
         content: `<div class="pf2e-env-card"><header><strong>Weather</strong>: ${escapeHTML(attacker.name)} → ${escapeHTML(target.name)}</header>${lines.join("")}</div>`,
         speaker: { alias: "Environment" },
+        ...(whisper.length ? { whisper, ...(message.blind ? { blind: true } : {}) } : {}),
         flags: { [MODULE_ID]: { attack: message.id } }
     });
 }
 
-async function flatCheckLine(check, attacker) {
+async function flatCheckLine(check, attacker, whisper = []) {
     const roll = await new Roll("1d20").evaluate();
-    if (game.dice3d) await game.dice3d.showForRoll(roll, game.user, true).catch(() => null);
+    if (game.dice3d) await game.dice3d.showForRoll(roll, game.user, true, whisper.length ? whisper : null).catch(() => null);
     const hit = roll.total >= check.dc;
     return `<p>${escapeHTML(check.why)}: flat check DC ${check.dc} — <strong>${roll.total}</strong>. ${hit ? "It can target the creature." : `${escapeHTML(attacker.name)}'s attack misses (the flat check failed).`}</p>`;
 }

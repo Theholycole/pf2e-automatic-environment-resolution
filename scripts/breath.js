@@ -66,8 +66,10 @@ export async function breathTurnEnd(token) {
     const saves = Number(suffocating.flags[MODULE_ID].suffocating.saves) || 0;
     await suffocating.update({ [`flags.${MODULE_ID}.suffocating.saves`]: saves + 1 });
     const dice = `${saves + 1}d${BREATH.die}`;
+    // (Bound to this suffocation: once it breathes again, the card's save is over — suite review 12-20.)
     await postCard({
         key: "suffocation",
+        bind: { suffocating: suffocating.id },
         title: `Suffocating: ${token.name}`,
         check: { statistic: "fortitude", dc: BREATH.suffocateDC + BREATH.dcStep * saves, basic: false },
         damage: [{ formula: dice, type: "untyped" }],

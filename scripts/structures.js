@@ -165,9 +165,12 @@ export async function placeStructures(scene, kind, { ac = STRUCTURE_AC, lock = n
     const tokens = [];
     for (const wall of walls) {
         // (Its old token goes: the new kind or material makes its own.)
-        const old = structureRecord(wall)?.token;
+        const before = structureRecord(wall);
+        const old = before?.token;
         if (old) await old.delete();
-        await wall.update({ ...prefixed({ on: true, kind, ...state }), ...(wall.door && state.lock && wall.ds !== DOOR.LOCKED ? { ds: DOOR.LOCKED } : {}) });
+        // (Placed on one destroyed: what it blocked back first, in the same update — the new structure is whole. Suite review 12-20.)
+        const restored = before?.data?.saved ?? null;
+        await wall.update({ ...(restored ?? {}), ...prefixed({ on: true, kind, ...state }), ...((restored ? restored.door : wall.door) && state.lock && (restored ? restored.ds : wall.ds) !== DOOR.LOCKED ? { ds: DOOR.LOCKED } : {}) });
         tokens.push(await ensureToken(structureRecord(wall)));
     }
     return tokens.filter(Boolean);
@@ -185,7 +188,8 @@ function inTurn(key, task) {
 export function onStructureActor(actor, change) {
     const token = actor?.token;
     if (!isActiveGM() || !token || !flagOf(token) || !foundry.utils.hasProperty(change ?? {}, "system.attributes.hp")) return;
-    inTurn(token.uuid, async () => {
+    // (Queued under its holder's uuid — its wall's when it has one —, as every other change to it is: suite review 12-20.)
+    inTurn(structureRecord(token)?.holder?.uuid ?? token.uuid, async () => {
         const entry = structureRecord(token);
         if (entry) await settle(entry, hitPointsOf(entry).value);
     }).catch((error) => console.warn(`${MODULE_ID} | ${token.name}:`, error));
@@ -210,20 +214,29 @@ async function settle(entry, hp) {
             }
         }
         const wasLocked = Boolean(wall?.door && wall.ds === DOOR.LOCKED);
+        // (Suite review 12-20: what it blocked, kept, and the wall's own change in one update with it — a chat line failing after can't lose
+        // it; the line after, and only a line.)
         let saved = data.saved ?? null;
+        const wallChanges = {};
         if (wall) {
             if (condition === "destroyed" && !saved) {
                 saved = Object.fromEntries(WALL_KEYS.map((key) => [key, wall[key]]));
-                await wall.update({ move: 0, sight: 0, light: 0, sound: 0, door: 0 });
+                Object.assign(wallChanges, { move: 0, sight: 0, light: 0, sound: 0, door: 0 });
             } else if (condition !== "destroyed" && saved) {
-                await wall.update(saved);
+                Object.assign(wallChanges, saved);
                 saved = null;
             }
-            if (condition === "broken" && wall.door && wall.ds === DOOR.LOCKED) await wall.update({ ds: DOOR.CLOSED });
+            if (condition === "broken" && wall.door && wall.ds === DOOR.LOCKED) wallChanges.ds = DOOR.CLOSED;
         }
         Object.assign(changes, { condition, saved });
+        if (holder === wall) await wall.update({ ...wallChanges, ...prefixed(changes) });
+        else {
+            if (wall && Object.keys(wallChanges).length) await wall.update(wallChanges);
+            await holder.update(prefixed(changes));
+        }
         const said = { broken: `${entry.name} is broken${wasLocked ? ": its lock no longer holds" : ""}.`, destroyed: `${entry.name} is destroyed${wall ? ": it no longer blocks the way" : ""}.`, intact: `${entry.name} is whole again${data.saved ? ": it blocks the way again" : ""}.` }[condition];
-        await ChatMessage.create({ content: `<div class="pf2e-env-card"><header><strong>${escapeHTML(entry.name)}</strong></header><p>${escapeHTML(said)}</p></div>`, speaker: { alias: "Environment" } });
+        await ChatMessage.create({ content: `<div class="pf2e-env-card"><header><strong>${escapeHTML(entry.name)}</strong></header><p>${escapeHTML(said)}</p></div>`, speaker: { alias: "Environment" } }).catch((error) => console.warn(`${MODULE_ID} | ${entry.name}'s line:`, error));
+        return;
     }
     const current = Object.fromEntries(Object.keys(changes).map((key) => [key, data[key] ?? null]));
     if (JSON.stringify(current) !== JSON.stringify(changes)) await holder.update(prefixed(changes));
