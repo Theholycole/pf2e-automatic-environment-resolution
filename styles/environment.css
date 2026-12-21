@@ -22,9 +22,14 @@
 .pf2e-env-open { flex: 0 0 auto; margin: 0.25rem; }
 .pf2e-env-card header { border-bottom: 1px solid #8886; margin-bottom: 0.25rem; }
 .pf2e-env-card .pf2e-env-targets { width: 100%; }
-.pf2e-env-card .pf2e-env-targets tr.applied { opacity: 0.6; }
+.pf2e-env-card .pf2e-env-targets { background: rgba(0, 0, 0, 0.04); }
+.pf2e-env-card .pf2e-env-targets td { padding: 0.25rem; color: inherit; overflow-wrap: anywhere; }
+.pf2e-env-card .pf2e-env-targets td:empty { padding: 0; }
+.pf2e-env-card .pf2e-env-targets tr.applied { opacity: 0.8; }
 .pf2e-env-card .pf2e-env-note { font-size: var(--font-size-11, 11px); opacity: 0.85; }
 .pf2e-env-card button { line-height: 1.4; }
+.pf2e-env-review button { display: inline-flex; width: auto; margin: 0.2rem 0.2rem 0 0; }
+.pf2e-env-uncertain { display: block; font-style: italic; }
 .pf2e-env-body li button { display: inline-block; width: auto; margin: 0 0.25rem; }
 .pf2e-env-buttons { white-space: nowrap; }
 .pf2e-env-buttons button, .pf2e-env-buttons input { display: inline-block; width: auto; margin: 0 0.15rem; }

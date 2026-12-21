@@ -95,9 +95,11 @@ export function cardHTML(state) {
             : `<button type="button" data-env-action="roll" data-target="${target.id}"><i class="fa-solid fa-dice-d20"></i> Roll</button>`;
         // (Claimed and not marked done: an Apply that may or may not have landed — the GM checks, then marks it done or lets Apply try again.)
         const mark = target.applied ? '<i class="fa-solid fa-check"></i>'
-            : target.claim ? `<span class="pf2e-env-uncertain">check by hand</span> <button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">Again</button>`
+            : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span><button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">Allow retry</button>`
             : "";
-        return `<tr class="${target.applied ? "applied" : ""}"><td>${escapeHTML(target.name)}</td><td>${degree}</td><td>${mark}</td></tr>`;
+        const uncertain = target.claim && !target.applied;
+        return `<tr class="${target.applied ? "applied" : ""}"><td>${escapeHTML(target.name)}</td><td>${degree}</td><td>${uncertain ? "" : mark}</td></tr>` +
+            (uncertain ? `<tr><td colspan="3" class="pf2e-env-review">${mark}</td></tr>` : "");
     }).join("");
     const open = state.targets.some((target) => !target.applied && !target.claim && !target.gone && target.degree);
     const notes = (state.notes ?? []).map((note) => `<p class="pf2e-env-note">${escapeHTML(note)}</p>`).join("");
@@ -105,6 +107,7 @@ export function cardHTML(state) {
         <header><strong>${escapeHTML(state.title)}</strong></header>
         ${check}${damage}
         <table class="pf2e-env-targets"><tbody>${rows}</tbody></table>
+        ${state.targets.some(row => row.claim && !row.applied) ? '<p class="pf2e-env-note" data-env-settle-help>Check HP and effects first. If the change happened, mark it done. Otherwise allow a retry, then press Apply.</p>' : ""}
         ${open ? '<button type="button" data-env-action="apply" class="pf2e-env-apply"><i class="fa-solid fa-check-double"></i> Apply (GM)</button>' : ""}
         ${notes}
     </div>`;
@@ -116,7 +119,7 @@ export function bindCard(message, html) {
     if (!state) return;
     // (A player sees the Roll buttons of the creatures they own, and no Apply.)
     if (!game.user.isGM) {
-        html.querySelectorAll('[data-env-action="apply"], [data-env-action="settle"]').forEach((button) => button.remove());
+        html.querySelectorAll('[data-env-action="apply"], [data-env-action="settle"], [data-env-settle-help]').forEach((button) => button.remove());
         for (const button of html.querySelectorAll('[data-env-action="roll"]')) {
             const target = state.targets.find((entry) => entry.id === button.dataset.target);
             const actor = target ? fromUuidSync(target.actorUuid) : null;
@@ -316,7 +319,7 @@ export async function applyCard(message) {
             const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null } : entry)) }).catch(() => null);
             if (!done) uncertain.push(`${target.name}: applied, but the card couldn't mark it`);
         }
-        if (uncertain.length) await noteToGM(`<p>${escapeHTML(cardOf(fresh(message))?.title ?? "A card")}: check by hand, then mark each row Done or Again — ${uncertain.map(escapeHTML).join("; ")}.</p>`).catch(() => null);
+        if (uncertain.length) await noteToGM(`<p>${escapeHTML(cardOf(fresh(message))?.title ?? "A card")}: check HP and effects, then choose Mark done or Allow retry for each row — ${uncertain.map(escapeHTML).join("; ")}.</p>`).catch(() => null);
     });
 }
 

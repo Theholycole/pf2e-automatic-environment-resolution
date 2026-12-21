@@ -85,7 +85,7 @@ for (const mode of ["one", "two", "veto", "receipt"]) {
     }
     await Promise.all([applyCard(m), mode === "two" ? second.applyCard(m) : null]);
     const row = cardOf(m).targets[0];
-    out[`apply:${mode}`] = { hp: t.actor.hp, applied: row.applied, claimed: Boolean(row.claim), uncertainButtons: /data-env-action="settle"/.test(m.content) };
+    out[`apply:${mode}`] = { hp: t.actor.hp, applied: row.applied, claimed: Boolean(row.claim), uncertainButtons: /data-env-action="settle"/.test(m.content) && /Mark done.*Allow retry/s.test(m.content) && m.content.includes("then press Apply") };
 }
 // Standards 3: deleted, replaced, two linked tokens, two unlinked copies.
 for (const mode of ["deleted", "replaced", "linked", "unlinked"]) {
