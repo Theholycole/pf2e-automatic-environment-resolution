@@ -1,6 +1,6 @@
 // Holding its breath (Player Core 437), for a creature the weather or the water leaves without air (scripts/sync.js gives it PF2e's
 // Effect: Remaining Air, 5 + Con rounds): 1 round less at the end of each of its turns, 2 if it attacked or cast a spell that turn, 1 for
-// each critical hit it takes; all of it for Casting a Spell that isn't subtle (speaking). Out of air: the module's Suffocating Effect
+// each critical hit it takes or save against a damaging effect it critically fails; all of it for Casting a Spell that isn't subtle (speaking). Out of air: the module's Suffocating Effect
 // (unconscious), and a Fortitude save at the end of each of its turns — DC 20, then 5 more each time; 1d10 damage on a failure, 1d10 more
 // each time; death on a critical failure.
 
@@ -16,7 +16,8 @@ export const suffocatingOf = (actor) => (actor?.itemTypes?.effect ?? []).find((e
 // Who attacked or cast this turn (actor uuid → true), cleared as each turn ends.
 const strained = new Set();
 
-// An attack or a spell in chat: the attacker strains its air; a critical hit costs the target a round; a spell that isn't subtle, all of it.
+// An attack or a spell in chat: the attacker strains its air; a critical hit costs the target a round, as does a critically failed save
+// against a damaging effect; a spell that isn't subtle, all of it.
 export async function onBreathMessage(message) {
     if (!isActiveGM()) return;
     const actor = message.actor;
@@ -29,6 +30,8 @@ export async function onBreathMessage(message) {
         const target = await fromUuid(context.target.actor).catch(() => null);
         if (airOf(target)) await loseAir(target, 1);
     }
+    // (PF2e marks a damaging effect's save with the option damaging-effect. A reroll is the same save: it costs nothing more.)
+    if (context?.type === "saving-throw" && context.outcome === "criticalFailure" && !context.isReroll && actor && (context.options ?? []).some((option) => /(^|:)damaging-effect$/.test(option))) await loseAir(actor, 1);
 }
 
 async function loseAir(actor, rounds) {
