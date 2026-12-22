@@ -101,9 +101,10 @@ export function cardHTML(state) {
         // a failure, or the claim has stood a minute (an Apply cut off): bindCard decides that from claimAt when it's shown. The applied tick
         // has words for a screen reader.)
         const review = target.claim && !target.applied && (target.review || !target.claimAt);
+        const unsure = Object.keys(target.steps ?? {}).filter((name) => target.steps[name] === PENDING);
         const stamp = target.claim && !target.applied && !review ? ` data-env-claim-at="${Number(target.claimAt)}"` : "";
         const mark = target.applied ? '<i class="fa-solid fa-check" aria-hidden="true"></i><span class="pf2e-env-sr-only">Applied</span>'
-            : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span><button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">Allow retry</button>`
+            : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span>${unsure.length ? ` <span class="pf2e-env-unsure">Unsure: ${unsure.map((name) => escapeHTML(stepWords(name))).join(", ")} — may or may not have happened. Check, then mark the row done, or do it now:</span> ${unsure.map((name) => `<button type="button" data-env-action="settle" data-how="redo" data-step="${escapeHTML(name)}" data-target="${target.id}">Do ${escapeHTML(stepWords(name))} now</button>`).join(" ")}` : ""}<button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">${unsure.length ? "Retry the rest" : "Allow retry"}</button>`
             : "";
         const uncertain = target.claim && !target.applied;
         const applying = stamp ? `<span class="pf2e-env-applying"${stamp}>Applying…</span>` : "";
@@ -145,7 +146,7 @@ export function bindCard(message, html) {
         try {
             if (button.dataset.envAction === "roll") await rollTarget(message, button.dataset.target);
             else if (button.dataset.envAction === "apply") await requestApply(message);
-            else if (button.dataset.envAction === "settle") await requestApply(message, { settle: { targetId: button.dataset.target, how: button.dataset.how } });
+            else if (button.dataset.envAction === "settle") await requestApply(message, { settle: { targetId: button.dataset.target, how: button.dataset.how, step: button.dataset.step ?? null } });
         } catch (error) {
             ui.notifications.error(error.message);
             console.error(`${MODULE_ID} |`, error);
@@ -284,13 +285,16 @@ export async function onCardRequest(message) {
     }
 }
 
-async function settleRow(message, { targetId, how }) {
+async function settleRow(message, { targetId, how, step = null }) {
     if (!game.user.isGM) throw new Error("Only the GM settles a row.");
     return serially(message.id, async () => {
         const state = cardOf(fresh(message));
         const target = state?.targets.find((entry) => entry.id === targetId);
         if (!target?.claim || target.applied) return;
-        const next = { ...state, targets: state.targets.map((entry) => (entry.id === targetId ? (how === "done" ? { ...entry, applied: true, claim: null, review: false, steps: null } : { ...entry, claim: null, review: false }) : entry)) };
+        // ("redo": the GM, having checked, says an unsure step didn't happen — its reservation dropped, so the next Apply does it.)
+        const redo = (steps) => (how === "redo" && steps?.[step] === PENDING ? Object.fromEntries(Object.entries(steps).filter(([key]) => key !== step)) : steps);
+        if (how === "redo" && target.steps?.[step] !== PENDING) return;
+        const next = { ...state, targets: state.targets.map((entry) => (entry.id === targetId ? (how === "done" ? { ...entry, applied: true, claim: null, review: false, steps: null } : { ...entry, claim: null, review: false, steps: redo(entry.steps) ?? null }) : entry)) };
         await writeCard(fresh(message), next);
     });
 }
@@ -339,14 +343,28 @@ export async function applyCard(message) {
             const unknown = [];
             const persist = async (name, value) => {
                 const latest = cardOf(fresh(message));
-                const next = { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, steps: { ...(entry.steps ?? {}), [name]: value } } : entry)) };
+                const without = (steps) => Object.fromEntries(Object.entries(steps ?? {}).filter(([key]) => key !== name));
+                const next = { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, steps: value === undefined ? without(entry.steps) : { ...(entry.steps ?? {}), [name]: value } } : entry)) };
                 const written = await writeCard(fresh(message), next).catch(() => null);
                 const kept = cardOf(fresh(message))?.targets.find((entry) => entry.id === id)?.steps?.[name];
                 if (!written || JSON.stringify(kept) !== JSON.stringify(value)) throw new Error(`couldn't record ${stepWords(name)} on the card, so it stopped there`);
             };
+            // (Astra's 12-22 recheck 2: the creature looked at again after each reservation, right before the step — a token that now carries
+            // another creature, or is gone, stops the row there: what was done kept on it, nothing done to whoever stands there now.)
+            const guard = async () => {
+                const still = await creatureNow(state, target);
+                if ((still.gone && !still.over) || still.token !== then.token || still.actor !== then.actor) throw Object.assign(new Error(still.gone ?? "its token now carries another creature"), { stale: still.gone ?? "its token now carries another creature" });
+            };
             try {
-                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown }));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown, guard }));
             } catch (error) {
+                if (error.stale) {
+                    const done = Object.keys(steps).filter((name) => steps[name] !== PENDING);
+                    const latest = cardOf(fresh(message));
+                    const closed = await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, gone: error.stale, claim: null } : entry)) }).catch(() => null);
+                    uncertain.push(`${target.name}: ${error.stale}, so it stopped there${done.length ? ` (done before it: ${done.map(stepWords).join(", ")})` : ""}${closed ? "" : "; the card couldn't close its row"}`);
+                    continue;
+                }
                 console.error(`${MODULE_ID} | ${state.title} on ${target.name}:`, error);
                 const finished = Object.keys(steps).filter((name) => steps[name] !== PENDING && !(name in (target.steps ?? {})));
                 const pending = Object.keys(steps).filter((name) => steps[name] === PENDING);
@@ -355,7 +373,15 @@ export async function applyCard(message) {
                 uncertain.push(`${target.name}: ${error.message}${finished.length ? ` (done before it: ${finished.map(stepWords).join(", ")})` : ""}${pending.length ? ` (may or may not have happened, so a retry won't do it again: ${pending.map(stepWords).join(", ")} — check it by hand)` : ""}${finished.length || pending.length ? "; a retry does only the rest" : " (nothing was done)"}`);
                 continue;
             }
-            if (unknown.length) uncertain.push(`${target.name}: skipped ${unknown.map(stepWords).join(", ")}, which may or may not have happened on an earlier Apply — check it by hand`);
+            // (Astra's 12-22 recheck: a step still unsure keeps the row open for review — shown on the card, with a button to do it now —
+            // until the GM marks the row done or does the step; never marked applied over it.)
+            if (unknown.length) {
+                uncertain.push(`${target.name}: skipped ${unknown.map(stepWords).join(", ")}, which may or may not have happened on an earlier Apply — check it by hand`);
+                const latest = cardOf(fresh(message));
+                const kept = await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, review: true } : entry)) }).catch(() => null);
+                if (!kept) uncertain.push(`${target.name}: the card couldn't keep its row for review`);
+                continue;
+            }
             const after = cardOf(fresh(message));
             const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null, steps: null } : entry)) }).catch(() => null);
             if (!done) uncertain.push(`${target.name}: applied, but the card couldn't mark it`);
@@ -369,7 +395,7 @@ export async function applyCard(message) {
 // only what's left: the damage isn't dealt twice. A part's result another needs — knocked out — kept with it.)
 const stepWords = (name) => /^damage\d*$/.test(name) ? "damage" : name.startsWith("condition:") ? name.slice(10) : ({ fallNote: "the fall's note", nonlethal: "nonlethal damage", persistent: "persistent damage", landCheck: "the landing check", fellHook: "the fall's hand-off", returnTo: "moved back", free: "freed", dies: "dead" })[name] ?? name;
 const PENDING = "pending";
-async function applyRow(token, row, state, steps = {}, { persist = async () => {}, unknown = [] } = {}) {
+async function applyRow(token, row, state, steps = {}, { persist = async () => {}, unknown = [], guard = async () => {} } = {}) {
     const actor = token.actor;
     const step = async (name, run) => {
         if (name in steps) {
@@ -379,6 +405,11 @@ async function applyRow(token, row, state, steps = {}, { persist = async () => {
         }
         steps[name] = PENDING;
         await persist(name, PENDING).catch((error) => { delete steps[name]; throw error; });
+        try { await guard(); } catch (error) {
+            // (Not run: its reservation taken back — left "pending" only if that write too fails.)
+            await persist(name, undefined).then(() => { delete steps[name]; }).catch(() => null);
+            throw error;
+        }
         const result = await run();
         // (Only plain results kept — they're written to the card's flags —, a document or a roll as just "done".)
         const value = result && typeof result === "object" && Object.getPrototypeOf(result) === Object.prototype ? result : true;

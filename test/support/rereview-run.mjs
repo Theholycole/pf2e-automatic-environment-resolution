@@ -90,7 +90,38 @@ const card = (tokens) => postCard({ title: "Test", check: { statistic: "reflex",
     out.partial = { hp: t.actor.hp, steps: row.steps, review: row.review, reviewShown: /Awaiting GM review/.test(m.content) && !/data-env-claim-at/.test(m.content), note: Boolean(note) };
     await m.update({ [`flags.${MODULE}.card`]: { ...cardOf(m), targets: cardOf(m).targets.map((entry) => ({ ...entry, claim: null, review: false })) } });
     await applyCard(m);
-    out.retry = { hp: t.actor.hp, conditions: t.actor.conditions, applied: cardOf(m).targets[0].applied };
+    out.retry = { hp: t.actor.hp, conditions: [...t.actor.conditions], applied: cardOf(m).targets[0].applied, unsureShown: /Unsure: prone/.test(m.content) && /data-how="redo" data-step="condition:prone"/.test(m.content) };
+    // (Astra's 12-22 recheck: the GM, having checked, does the unsure step now — the next Apply does it, once, and the row is done.)
+    t.actor.failCondition = false;
+    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "redo", step: "condition:prone" } } } } }));
+    await applyCard(m);
+    out.redo = { hp: t.actor.hp, conditions: t.actor.conditions, applied: cardOf(m).targets[0].applied, steps: cardOf(m).targets[0].steps };
+}
+// (Astra's 12-22 recheck 2: the token's creature swapped as a write lands — the claim (1), the damage's reservation (2), the condition's (4).)
+for (const point of [1, 2, 4]) {
+    const s = scene(), t = token(s, "A"), a = t.actor, b = token(s, "B").actor, m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    let n = 0;
+    const write = m.update.bind(m);
+    m.update = async (data) => { const result = await write(data); if (++n === point) t.actor = b; return result; };
+    await applyCard(m);
+    m.update = write;
+    const row = cardOf(m).targets[0];
+    out[`swap:${point}`] = { a: [a.hp, [...a.conditions]], b: [b.hp, [...b.conditions]], applied: Boolean(row.applied), closed: Boolean(row.gone), steps: row.steps ?? null };
+}
+// (Astra's 12-22 recheck: prone refused before it lands and the GMs' note vetoed; Allow retry, Apply: the unsure step stays on the card.)
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    t.actor.failCondition = true;
+    const create = ChatMessage.create;
+    ChatMessage.create = async () => null;
+    await applyCard(m);
+    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "again" } } } } }));
+    await applyCard(m);
+    ChatMessage.create = create;
+    const row = cardOf(m).targets[0];
+    out.unsureKept = { hp: t.actor.hp, conditions: [...t.actor.conditions], applied: Boolean(row.applied), steps: row.steps, shown: /Unsure: prone/.test(m.content) };
 }
 // Astra's 12-22 recheck 1: damage that lands then throws; a failed condition whose review write is vetoed. Allow retry, Apply: no second damage.
 for (const mode of ["throws", "vetoed"]) {

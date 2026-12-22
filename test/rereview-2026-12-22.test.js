@@ -16,11 +16,22 @@ test("a roll from a player who doesn't own the creature, or with no roll on it, 
 
 test("a partial Apply keeps what finished; a step that threw stays pending — Allow retry neither repeats the damage nor redoes the unknown step, and says so", () => {
     assert.deepEqual(out.partial, { hp: 40, steps: { damage: true, "condition:prone": "pending" }, review: true, reviewShown: true, note: true });
-    assert.deepEqual(out.retry, { hp: 40, conditions: [], applied: true });
+    assert.deepEqual(out.retry, { hp: 40, conditions: [], applied: false, unsureShown: true });
+    assert.deepEqual(out.redo, { hp: 40, conditions: ["prone"], applied: true, steps: null });
+});
+
+test("Astra's 12-22 recheck 2: a token whose creature is swapped as a write lands — nothing done to the new one, what was done kept, the row closed", () => {
+    assert.deepEqual(out["swap:1"], { a: [50, []], b: [50, []], applied: false, closed: true, steps: null });
+    assert.deepEqual(out["swap:2"], { a: [50, []], b: [50, []], applied: false, closed: true, steps: {} });
+    assert.deepEqual(out["swap:4"], { a: [40, []], b: [50, []], applied: false, closed: true, steps: { damage: true } });
+});
+
+test("Astra's 12-22 recheck: a step refused before it lands, the GMs' note vetoed — after Allow retry and Apply it's still unsure on the card, never marked applied", () => {
+    assert.deepEqual(out.unsureKept, { hp: 40, conditions: [], applied: false, steps: { damage: true, "condition:prone": "pending" }, shown: true });
 });
 
 test("Astra's 12-22 recheck 1: damage that lands then throws, or a review write vetoed after a later failure — a retry deals no second damage", () => {
-    for (const mode of ["throws", "vetoed"]) assert.deepEqual(out[`durable:${mode}`], { first: 40, retry: 40, applied: true, told: true }, mode);
+    for (const mode of ["throws", "vetoed"]) assert.deepEqual(out[`durable:${mode}`], { first: 40, retry: 40, applied: false, told: true }, mode);
 });
 
 test("a row being applied reads 'Applying…' (its review stamped for bindCard to hide while fresh); the applied tick has words", () => {
