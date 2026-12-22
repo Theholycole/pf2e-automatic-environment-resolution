@@ -113,6 +113,26 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
     await tickScene(s, 66);
     out.failedPost = { failed, retried: { hp: a.actor.hp, pending: sceneData(s).pending.length, cards: clockCards(s).length } };
 }
+// (Astra's 12-22 recheck 6 and 8, its replay: a player's message carrying a pending delivery's tag isn't taken for the card; an older
+// version's ledger of token ids still counts its PCs as fatigued.)
+{
+    const s = scene({ ash: { level: "light", chance: 1000 } }), a = token(s);
+    const create = ChatMessage.create, warn = console.warn;
+    ChatMessage.create = async () => { throw new Error("chat down"); };
+    console.warn = () => {};
+    await tickScene(s, 60);
+    ChatMessage.create = create; console.warn = warn;
+    const entry = sceneData(s).pending[0];
+    const forged = entry ? await ChatMessage.create({ author: { isGM: false }, flags: { [MODULE]: { delivery: `${entry.id}:${entry.parts[0].key}` } } }) : null;
+    const error = console.error; console.error = () => {};
+    await tickScene(s, 66);
+    console.error = error;
+    out.forgedDelivery = { had: Boolean(entry), pending: sceneData(s).pending.length, usedForged: sceneData(s).pending[0]?.parts?.[0]?.messageId === forged?.id, hp: a.actor.hp };
+    const j = scene({ temperature: "normal", travel: { on: true, since: 0 } }), p = token(j, "PC");
+    j.flags[MODULE].environment.fatigued = [p.id];
+    await tickScene(j, 36006);
+    out.legacyLedger = { conditions: [...p.actor.conditions] };
+}
 // Spec 7: a journey's fatigue once; taken off, it stays off that journey; a new journey can fatigue again.
 {
     const s = scene({ temperature: "normal", travel: { on: true, since: 0 } }), p = token(s, "PC");

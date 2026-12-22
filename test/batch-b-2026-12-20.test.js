@@ -74,3 +74,8 @@ test("Apply and the turn's end at once on a critical failure: blown once; the we
     assert.equal(out.windTogether, 1);
     assert.equal(out.airChatFailed, 4);
 });
+
+test("Astra's 12-22 recheck 6 and 8: a player's message with a delivery's tag isn't taken for the card; an older token-id ledger still counts its PC", () => {
+    assert.deepEqual(out.forgedDelivery, { had: true, pending: 0, usedForged: false, hp: 40 });
+    assert.deepEqual(out.legacyLedger, { conditions: [] });
+});

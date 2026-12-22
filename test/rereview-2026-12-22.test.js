@@ -14,9 +14,13 @@ test("a roll from a player who doesn't own the creature, or with no roll on it, 
     assert.deepEqual(out.forgedRoll, { before: null, after: "failure" });
 });
 
-test("a partial Apply keeps what finished; Allow retry then does only the rest — no second damage", () => {
-    assert.deepEqual(out.partial, { hp: 40, steps: { damage: true }, review: true, reviewShown: true, note: true });
-    assert.deepEqual(out.retry, { hp: 40, conditions: ["prone"], applied: true });
+test("a partial Apply keeps what finished; a step that threw stays pending — Allow retry neither repeats the damage nor redoes the unknown step, and says so", () => {
+    assert.deepEqual(out.partial, { hp: 40, steps: { damage: true, "condition:prone": "pending" }, review: true, reviewShown: true, note: true });
+    assert.deepEqual(out.retry, { hp: 40, conditions: [], applied: true });
+});
+
+test("Astra's 12-22 recheck 1: damage that lands then throws, or a review write vetoed after a later failure — a retry deals no second damage", () => {
+    for (const mode of ["throws", "vetoed"]) assert.deepEqual(out[`durable:${mode}`], { first: 40, retry: 40, applied: true, told: true }, mode);
 });
 
 test("a row being applied reads 'Applying…' (its review stamped for bindCard to hide while fresh); the applied tick has words", () => {

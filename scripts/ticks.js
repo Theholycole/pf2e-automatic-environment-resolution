@@ -185,7 +185,8 @@ async function dueDeliveries(scene, data, from, now) {
 const repeat = (parts, times) => Array.from({ length: Math.max(1, times) }, () => parts).flat();
 
 const deliveryKey = (entry, part) => `${entry.id}:${part.key}`;
-const findDelivery = (key) => [...(game.messages?.values?.() ?? game.messages?.contents ?? [])].find((message) => message?.flags?.[MODULE_ID]?.delivery === key) ?? null;
+// (Astra's 12-22 recheck 6: only a GM-posted card with the tag — a player's message carrying it is no delivery.)
+const findDelivery = (key) => [...(game.messages?.values?.() ?? game.messages?.contents ?? [])].find((message) => message?.flags?.[MODULE_ID]?.delivery === key && trustedCard(message)) ?? null;
 
 // (A delivery's part recorded as out — or as having no one left to go to: "none".)
 async function recordPart(scene, id, key, messageId) {
@@ -209,7 +210,9 @@ async function postPending(scene) {
         let entry = sceneData(scene).pending.find((other) => other.id === id);
         if (!entry) continue;
         for (const part of entry.parts) {
-            if (part.messageId) continue;
+            // (A part recorded on a message that isn't a GM's card — an older version's pick of a player's tagged message —: posted again.)
+            const recorded = part.messageId && part.messageId !== "none" ? game.messages.get(part.messageId) : null;
+            if (part.messageId && !(recorded && !trustedCard(recorded))) continue;
             let message = findDelivery(deliveryKey(entry, part));
             if (!message) {
                 // (Each creature as it was when the clock brought it: a token now carrying another creature, or gone, left out — the GMs told.)
@@ -245,7 +248,7 @@ async function postPending(scene) {
         entry = sceneData(scene).pending.find((other) => other.id === id);
         if (entry.apply) for (const part of entry.parts) {
             const message = part.messageId === "none" ? null : game.messages.get(part.messageId);
-            if (message) await applyCard(message);
+            if (message && trustedCard(message)) await applyCard(message);
         }
         await scene.setFlag(MODULE_ID, FLAG, { ...sceneData(scene), pending: sceneData(scene).pending.filter((other) => other.id !== id) });
         if (sceneData(scene).pending.some((other) => other.id === id)) return;
@@ -256,7 +259,10 @@ async function postPending(scene) {
 async function travelFatigue(scene, state, now) {
     if (!state.travel?.on) return;
     const data = sceneData(scene);
-    const done = new Set(data.fatigued ?? []);
+    // (Astra's 12-22 recheck 8: 4113169 kept token ids; each read as its token's actor now, so a PC already fatigued on this journey
+    // isn't again.)
+    const tokenOf = (id) => scene.tokens?.get?.(id) ?? [...(scene.tokens ?? [])].find((token) => token?.id === id) ?? null;
+    const done = new Set((data.fatigued ?? []).map((id) => tokenOf(id)?.actor?.uuid ?? id));
     const hours = (now - state.travel.since) / 3600;
     const fresh = [];
     for (const token of livingTokens(scene)) {

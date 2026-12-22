@@ -80,7 +80,8 @@ for (const mode of ["one", "two", "veto", "receipt"]) {
     }
     if (mode === "receipt") {
         const real = m.update; let n = 0;
-        m.update = async function (changes) { n++; return n === 2 ? null : real.call(this, changes); };
+        // (Astra's 12-22 recheck: writes are the claim, the damage step's reservation and its result, then the receipt — the 4th.)
+        m.update = async function (changes) { n++; return n === 4 ? null : real.call(this, changes); };
         await applyCard(m); m.update = real;
     }
     await Promise.all([applyCard(m), mode === "two" ? second.applyCard(m) : null]);

@@ -333,17 +333,29 @@ export async function applyCard(message) {
             // (Rolled while it still suffocated, applied after it breathes again: that degree stands — the GMs told.)
             if (now.over) await noteToGM(`<p>${escapeHTML(target.name)}: ${escapeHTML(DEGREES[target.degree] ?? target.degree)} rolled on ${escapeHTML(state.title)} before ${escapeHTML(now.gone)}; applied as rolled.</p>`, { title: state.title }).catch(() => null);
             const steps = { ...(target.steps ?? {}) };
+            // (Astra's 12-22 recheck 1: each step reserved on the card — "pending", read back — before it runs, and its result written and
+            // read back after; a step whose write didn't land, or that threw part-way, stays "pending" on the card. A retry never runs a
+            // pending step again — it may have landed — but names it for the GM to check by hand.)
+            const unknown = [];
+            const persist = async (name, value) => {
+                const latest = cardOf(fresh(message));
+                const next = { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, steps: { ...(entry.steps ?? {}), [name]: value } } : entry)) };
+                const written = await writeCard(fresh(message), next).catch(() => null);
+                const kept = cardOf(fresh(message))?.targets.find((entry) => entry.id === id)?.steps?.[name];
+                if (!written || JSON.stringify(kept) !== JSON.stringify(value)) throw new Error(`couldn't record ${stepWords(name)} on the card, so it stopped there`);
+            };
             try {
-                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown }));
             } catch (error) {
                 console.error(`${MODULE_ID} | ${state.title} on ${target.name}:`, error);
-                // (Re-review 12-22: what finished kept on the row, and named to the GM, so a retry does only the rest.)
-                const finished = Object.keys(steps).filter((name) => !(name in (target.steps ?? {})));
+                const finished = Object.keys(steps).filter((name) => steps[name] !== PENDING && !(name in (target.steps ?? {})));
+                const pending = Object.keys(steps).filter((name) => steps[name] === PENDING);
                 const latest = cardOf(fresh(message));
-                await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, steps, review: true } : entry)) }).catch(() => null);
-                uncertain.push(`${target.name}: ${error.message}${finished.length ? ` (done before it: ${finished.map(stepWords).join(", ")}; a retry does only the rest)` : " (nothing was done)"}`);
+                await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, review: true } : entry)) }).catch(() => null);
+                uncertain.push(`${target.name}: ${error.message}${finished.length ? ` (done before it: ${finished.map(stepWords).join(", ")})` : ""}${pending.length ? ` (may or may not have happened, so a retry won't do it again: ${pending.map(stepWords).join(", ")} — check it by hand)` : ""}${finished.length || pending.length ? "; a retry does only the rest" : " (nothing was done)"}`);
                 continue;
             }
+            if (unknown.length) uncertain.push(`${target.name}: skipped ${unknown.map(stepWords).join(", ")}, which may or may not have happened on an earlier Apply — check it by hand`);
             const after = cardOf(fresh(message));
             const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null, steps: null } : entry)) }).catch(() => null);
             if (!done) uncertain.push(`${target.name}: applied, but the card couldn't mark it`);
@@ -356,13 +368,22 @@ export async function applyCard(message) {
 // (Re-review 12-22: each part of a row recorded in steps as it finishes — { name: result } —, so after a failure part-way "Allow retry" does
 // only what's left: the damage isn't dealt twice. A part's result another needs — knocked out — kept with it.)
 const stepWords = (name) => /^damage\d*$/.test(name) ? "damage" : name.startsWith("condition:") ? name.slice(10) : ({ fallNote: "the fall's note", nonlethal: "nonlethal damage", persistent: "persistent damage", landCheck: "the landing check", fellHook: "the fall's hand-off", returnTo: "moved back", free: "freed", dies: "dead" })[name] ?? name;
-async function applyRow(token, row, state, steps = {}) {
+const PENDING = "pending";
+async function applyRow(token, row, state, steps = {}, { persist = async () => {}, unknown = [] } = {}) {
     const actor = token.actor;
     const step = async (name, run) => {
-        if (name in steps) return steps[name];
+        if (name in steps) {
+            if (steps[name] !== PENDING) return steps[name];
+            unknown.push(name);
+            return true;
+        }
+        steps[name] = PENDING;
+        await persist(name, PENDING).catch((error) => { delete steps[name]; throw error; });
         const result = await run();
         // (Only plain results kept — they're written to the card's flags —, a document or a roll as just "done".)
-        steps[name] = result && typeof result === "object" && Object.getPrototypeOf(result) === Object.prototype ? result : true;
+        const value = result && typeof result === "object" && Object.getPrototypeOf(result) === Object.prototype ? result : true;
+        await persist(name, value);
+        steps[name] = value;
         return result;
     };
     const parts = [];

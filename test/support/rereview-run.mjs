@@ -92,6 +92,24 @@ const card = (tokens) => postCard({ title: "Test", check: { statistic: "reflex",
     await applyCard(m);
     out.retry = { hp: t.actor.hp, conditions: t.actor.conditions, applied: cardOf(m).targets[0].applied };
 }
+// Astra's 12-22 recheck 1: damage that lands then throws; a failed condition whose review write is vetoed. Allow retry, Apply: no second damage.
+for (const mode of ["throws", "vetoed"]) {
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    if (mode === "throws") {
+        const real = t.actor.applyDamage;
+        t.actor.applyDamage = async function (args) { await real.call(this, args); this.applyDamage = real; throw new Error("receipt failed"); };
+    } else t.actor.failCondition = true;
+    const realUpdate = m.update;
+    if (mode === "vetoed") m.update = async function (changes) { const next = changes[`flags.${MODULE}.card`]; if (next?.targets?.[0]?.review) return null; return realUpdate.call(this, changes); };
+    await applyCard(m);
+    m.update = realUpdate;
+    const hpAfterFirst = t.actor.hp;
+    await m.update({ [`flags.${MODULE}.card`]: { ...cardOf(m), targets: cardOf(m).targets.map((entry) => ({ ...entry, claim: null, review: false })) } });
+    await applyCard(m);
+    const notesText = [...messages.values()].map((message) => message.content ?? "").join(" ");
+    out[`durable:${mode}`] = { first: hpAfterFirst, retry: t.actor.hp, applied: cardOf(m).targets[0].applied, told: /check it by hand/.test(notesText) };
+}
 // A claim in progress: "Applying…", the review row stamped for bindCard to hide while fresh.
 {
     const html = cardHTML({ title: "Test", targets: [{ id: "t0", name: "A", degree: "failure", claim: "x", claimAt: Date.now() }] });
