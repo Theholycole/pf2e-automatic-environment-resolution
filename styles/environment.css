@@ -33,3 +33,5 @@
 .pf2e-env-body li button { display: inline-block; width: auto; margin: 0 0.25rem; }
 .pf2e-env-buttons { white-space: nowrap; }
 .pf2e-env-buttons button, .pf2e-env-buttons input { display: inline-block; width: auto; margin: 0 0.15rem; }
+.pf2e-env-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.pf2e-env-applying { font-style: italic; }

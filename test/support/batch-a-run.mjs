@@ -41,7 +41,7 @@ Object.assign(globalThis, {
     Hooks: { callAll() {} },
     game: { time: { worldTime: 0 }, settings: { get: () => 3600 }, user: { isGM: true, id: "gm", name: "GM" }, users: { filter: (test) => [{ id: "gm", isGM: true }, { id: "p", isGM: false }].filter(test), activeGM: { isSelf: true, id: "gm" } }, messages, modules: new Map() },
     fromUuid: async (uuid) => docs.get(uuid) ?? null,
-    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], ...data }); messages.set(made.id, made); return made; } }
+    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], author: globalThis.game?.user, ...data }); messages.set(made.id, made); return made; } }
 });
 const { MODULE_ID } = await get("foundry");
 const { postCard, applyCard, cardOf, onRollMessage, onPreCreateMessage } = await get("cards");
@@ -69,7 +69,7 @@ function token(parent, name = "A", { linked = true } = {}) {
 }
 const out = {};
 const fire = (tokens) => postCard({ title: "Fire", damage: [{ formula: "2d6", type: "fire" }], automatic: { damage: 1 } }, tokens);
-const roll = (message, row, outcome) => onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE_ID}:${message.id}:${row}`, outcome } } }, rolls: [{ total: 15 }] });
+const roll = (message, row, outcome) => onRollMessage({ author: globalThis.game.user, flags: { pf2e: { context: { type: "saving-throw", identifier: `${MODULE_ID}:${message.id}:${row}`, outcome } } }, rolls: [{ total: 15 }] });
 
 // Standards 2: one GM, two GM clients, a vetoed claim then retry, a receipt that didn't land.
 for (const mode of ["one", "two", "veto", "receipt"]) {

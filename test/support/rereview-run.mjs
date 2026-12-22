@@ -1,0 +1,101 @@
+// Re-review 12-22 (Claude): a player-posted card, a forged roll, a partial Apply retried, "Applying…" not "Awaiting GM review". Run alone, as
+// batch-a-run.mjs is (its stand-ins), for test/rereview-2026-12-22.test.js.
+
+import { pathToFileURL } from "node:url";
+
+const root = new URL("../../", import.meta.url);
+const get = (name) => import(new URL(`scripts/${name}.js`, root));
+const docs = new Map(), messages = new Map(), wait = () => new Promise((resolve) => setTimeout(resolve, 4));
+let next = 0;
+const MODULE = "pf2e-automatic-environment-resolution";
+function doc(fields) {
+    const made = {
+        uuid: `D${++next}`, id: String(next), flags: { [MODULE]: {} },
+        getFlag(scope, key) { return this.flags[scope]?.[key]; },
+        async setFlag(scope, key, value) { await wait(); this.flags[scope][key] = value; return this; },
+        async update(changes) {
+            await wait();
+            for (const [key, value] of Object.entries(changes)) {
+                let at = this; const parts = key.split("."); const last = parts.pop();
+                for (const part of parts) at = at[part] ??= {};
+                at[last] = value;
+            }
+            return this;
+        },
+        async delete() { docs.delete(this.uuid); messages.delete(this.id); },
+        ...fields
+    };
+    docs.set(made.uuid, made);
+    return made;
+}
+class DamageRoll {
+    constructor(formula) { this.formula = formula; this.total = 10; this.dice = []; }
+    async evaluate() { return this; }
+    async toMessage(data, options = {}) { rolls.push({ flavor: data.flavor, rollMode: options.rollMode ?? null }); }
+}
+const rolls = [];
+Object.assign(globalThis, {
+    Roll: DamageRoll,
+    CONFIG: { Dice: { rolls: [DamageRoll] }, weatherEffects: {} },
+    foundry: { utils: { hasProperty: () => true, mergeObject: (a, b) => ({ ...a, ...b }), randomID: () => Math.random().toString(36).slice(2) } },
+    Hooks: { callAll() {} },
+    game: { time: { worldTime: 0 }, settings: { get: () => 3600 }, user: { isGM: true, id: "gm", name: "GM" }, users: { filter: (test) => [{ id: "gm", isGM: true }, { id: "p", isGM: false }].filter(test), activeGM: { isSelf: true, id: "gm" } }, messages, modules: new Map() },
+    fromUuid: async (uuid) => docs.get(uuid) ?? null,
+    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], author: globalThis.game?.user, ...data }); messages.set(made.id, made); return made; } }
+});
+const { MODULE_ID } = await get("foundry");
+const { postCard, applyCard, cardOf, onRollMessage, bindCard, cardHTML } = await get("cards");
+const scene = () => doc({ tokens: [], flags: { [MODULE]: { environment: { state: {}, clock: 0, since: {} } } } });
+function token(parent, name) {
+    const actor = doc({
+        type: "character", name, items: [], system: { attributes: { hp: { max: 50, value: 50 } } }, hp: 50, conditions: [], itemTypes: { effect: [] }, isOwner: true,
+        testUserPermission: (user) => user.id === "owner",
+        async applyDamage({ damage }) { this.hp -= damage.total; },
+        async increaseCondition(slug) { if (this.failCondition) { this.failCondition = false; throw new Error("the condition didn't save"); } this.conditions.push(slug); },
+        async update() { return this; }, async toggleStatusEffect() {}
+    });
+    const made = doc({ actor, name, parent, actorLink: true, documentName: "Token" });
+    parent.tokens.push(made);
+    return made;
+}
+const out = {};
+const player = { id: "p", isGM: false, name: "P" }, owner = { id: "owner", isGM: false, name: "O" };
+const roll = (message, row, outcome, author, extra = {}) => onRollMessage({ author, flags: { pf2e: { context: { type: "saving-throw", identifier: `${MODULE_ID}:${message.id}:${row}`, outcome } } }, rolls: [{ total: 15 }], ...extra });
+const card = (tokens) => postCard({ title: "Test", check: { statistic: "reflex", dc: 20 }, degrees: { failure: { damage: 1, conditions: [{ slug: "prone" }] } }, damage: [{ formula: "1d6", type: "fire" }] }, tokens);
+
+// A card a player posted, with the flag: no roll recorded, Apply refused.
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    m.author = player;
+    await roll(m, "t0", "failure", globalThis.game.user);
+    out.forgedCard = { degree: cardOf(m).targets[0].degree ?? null, apply: await applyCard(m).then(() => "applied", (error) => error.message) };
+}
+// A roll by a player who doesn't own the creature, and a message with no roll: not recorded; its owner's: recorded.
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "criticalFailure", player);
+    await roll(m, "t0", "criticalFailure", globalThis.game.user, { rolls: [] });
+    const before = cardOf(m).targets[0].degree ?? null;
+    await roll(m, "t0", "failure", owner);
+    out.forgedRoll = { before, after: cardOf(m).targets[0].degree };
+}
+// Damage dealt, then the condition fails: kept as done; Allow retry, Apply again: no second damage.
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    t.actor.failCondition = true;
+    await applyCard(m);
+    const row = cardOf(m).targets[0];
+    const note = [...messages.values()].map((message) => message.content ?? "").find((content) => /Allow retry/.test(content) && /done before it/.test(content)) ?? null;
+    out.partial = { hp: t.actor.hp, steps: row.steps, review: row.review, reviewShown: /Awaiting GM review/.test(m.content) && !/data-env-claim-at/.test(m.content), note: Boolean(note) };
+    await m.update({ [`flags.${MODULE}.card`]: { ...cardOf(m), targets: cardOf(m).targets.map((entry) => ({ ...entry, claim: null, review: false })) } });
+    await applyCard(m);
+    out.retry = { hp: t.actor.hp, conditions: t.actor.conditions, applied: cardOf(m).targets[0].applied };
+}
+// A claim in progress: "Applying…", the review row stamped for bindCard to hide while fresh.
+{
+    const html = cardHTML({ title: "Test", targets: [{ id: "t0", name: "A", degree: "failure", claim: "x", claimAt: Date.now() }] });
+    out.pending = { applying: /Applying…/.test(html), stamped: /data-env-review-at=/.test(html) };
+    out.appliedText = /pf2e-env-sr-only">Applied</.test(cardHTML({ title: "Test", targets: [{ id: "t0", name: "A", degree: "failure", applied: true }] }));
+}
+console.log(JSON.stringify(out));

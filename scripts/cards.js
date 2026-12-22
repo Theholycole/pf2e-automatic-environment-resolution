@@ -15,6 +15,9 @@ const DEGREES = { criticalSuccess: "Critical success", success: "Success", failu
 const STATISTICS = { fortitude: "Fortitude", reflex: "Reflex", will: "Will", athletics: "Athletics", acrobatics: "Acrobatics", diplomacy: "Diplomacy", intimidation: "Intimidation", performance: "Performance", thievery: "Thievery" };
 
 export const cardOf = (message) => message?.getFlag?.(MODULE_ID, CARD) ?? null;
+// (Re-review 12-22: a card counts only when a GM posted it — every card is the GM's client's —, so a player's own message carrying the flag
+// gets no buttons, records no roll and applies nothing.)
+export const trustedCard = (message) => (message?.author?.isGM ? cardOf(message) : null);
 const identifierOf = (messageId, targetId) => `${MODULE_ID}:${messageId}:${targetId}`;
 const gmIds = () => (game.users?.filter?.((user) => user.isGM) ?? []).map((user) => user.id);
 const hiddenOf = (token) => Boolean((token?.document ?? token)?.hidden);
@@ -94,12 +97,18 @@ export function cardHTML(state) {
             : target.degree ? `${DEGREES[target.degree]}${Number.isFinite(target.total) ? ` (${target.total})` : ""}`
             : `<button type="button" data-env-action="roll" data-target="${target.id}"><i class="fa-solid fa-dice-d20"></i> Roll</button>`;
         // (Claimed and not marked done: an Apply that may or may not have landed — the GM checks, then marks it done or lets Apply try again.)
-        const mark = target.applied ? '<i class="fa-solid fa-check"></i>'
+        // (Re-review 12-22: a row being applied right now reads "Applying…", not "Awaiting GM review" — the review only once Apply reported
+        // a failure, or the claim has stood a minute (an Apply cut off): bindCard decides that from claimAt when it's shown. The applied tick
+        // has words for a screen reader.)
+        const review = target.claim && !target.applied && (target.review || !target.claimAt);
+        const stamp = target.claim && !target.applied && !review ? ` data-env-claim-at="${Number(target.claimAt)}"` : "";
+        const mark = target.applied ? '<i class="fa-solid fa-check" aria-hidden="true"></i><span class="pf2e-env-sr-only">Applied</span>'
             : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span><button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">Allow retry</button>`
             : "";
         const uncertain = target.claim && !target.applied;
-        return `<tr class="${target.applied ? "applied" : ""}"><td>${escapeHTML(target.name)}</td><td>${degree}</td><td>${uncertain ? "" : mark}</td></tr>` +
-            (uncertain ? `<tr><td colspan="3" class="pf2e-env-review">${mark}</td></tr>` : "");
+        const applying = stamp ? `<span class="pf2e-env-applying"${stamp}>Applying…</span>` : "";
+        return `<tr class="${target.applied ? "applied" : ""}"><td>${escapeHTML(target.name)}</td><td>${degree}</td><td>${uncertain ? applying : mark}</td></tr>` +
+            (uncertain ? `<tr${stamp ? ` data-env-review-at="${Number(target.claimAt)}"` : ""}><td colspan="3" class="pf2e-env-review">${mark}</td></tr>` : "");
     }).join("");
     const open = state.targets.some((target) => !target.applied && !target.claim && !target.gone && target.degree);
     const notes = (state.notes ?? []).map((note) => `<p class="pf2e-env-note">${escapeHTML(note)}</p>`).join("");
@@ -107,16 +116,20 @@ export function cardHTML(state) {
         <header><strong>${escapeHTML(state.title)}</strong></header>
         ${check}${damage}
         <table class="pf2e-env-targets"><tbody>${rows}</tbody></table>
-        ${state.targets.some(row => row.claim && !row.applied) ? '<p class="pf2e-env-note" data-env-settle-help>Check HP and effects first. If the change happened, mark it done. Otherwise allow a retry, then press Apply.</p>' : ""}
+        ${state.targets.some(row => row.claim && !row.applied) ? `<p class="pf2e-env-note" data-env-settle-help${state.targets.some(row => row.claim && !row.applied && (row.review || !row.claimAt)) ? "" : ` data-env-review-at="${Math.min(...state.targets.filter(row => row.claim && !row.applied).map(row => Number(row.claimAt)))}"`}>Check HP and effects first. If the change happened, mark it done. Otherwise allow a retry, then press Apply.</p>` : ""}
         ${open ? '<button type="button" data-env-action="apply" class="pf2e-env-apply"><i class="fa-solid fa-check-double"></i> Apply (GM)</button>' : ""}
         ${notes}
     </div>`;
 }
 
 // The card's buttons (renderChatMessageHTML).
+const CLAIM_STALE_MS = 60000;
 export function bindCard(message, html) {
-    const state = cardOf(message);
+    const state = trustedCard(message);
     if (!state) return;
+    // (A claim under a minute old: "Applying…"; older, its review and buttons.)
+    for (const element of html.querySelectorAll?.("[data-env-claim-at]") ?? []) if (Date.now() - Number(element.dataset.envClaimAt) >= CLAIM_STALE_MS) element.remove();
+    for (const element of html.querySelectorAll?.("[data-env-review-at]") ?? []) if (Date.now() - Number(element.dataset.envReviewAt) < CLAIM_STALE_MS) element.remove();
     // (A player sees the Roll buttons of the creatures they own, and no Apply.)
     if (!game.user.isGM) {
         html.querySelectorAll('[data-env-action="apply"], [data-env-action="settle"], [data-env-settle-help]').forEach((button) => button.remove());
@@ -182,7 +195,17 @@ export async function onRollMessage(message) {
     if (typeof identifier !== "string" || !identifier.startsWith(`${MODULE_ID}:`)) return;
     const [, messageId, targetId] = identifier.split(":");
     const card = game.messages.get(messageId);
-    if (!cardOf(card)) return;
+    if (!trustedCard(card)) return;
+    // (Re-review 12-22: a real check — PF2e's roll on the message — by a GM or an owner of the row's creature; anyone else's message with
+    // the identifier isn't recorded.)
+    if (!message.rolls?.length || !["skill-check", "saving-throw", "perception-check", "check", "flat-check"].includes(message.flags?.pf2e?.context?.type)) return;
+    const row = cardOf(card).targets?.find((entry) => entry.id === targetId);
+    const roller = message.author;
+    if (!roller) return;
+    if (!roller.isGM) {
+        const rowActor = row?.actorUuid ? await fromUuid(row.actorUuid).catch(() => null) : null;
+        if (!rowActor?.testUserPermission?.(roller, "OWNER")) return;
+    }
     const outcome = message.flags.pf2e.context.outcome;
     const total = message.rolls?.[0]?.total ?? null;
     let fell = null;
@@ -267,7 +290,7 @@ async function settleRow(message, { targetId, how }) {
         const state = cardOf(fresh(message));
         const target = state?.targets.find((entry) => entry.id === targetId);
         if (!target?.claim || target.applied) return;
-        const next = { ...state, targets: state.targets.map((entry) => (entry.id === targetId ? (how === "done" ? { ...entry, applied: true, claim: null } : { ...entry, claim: null }) : entry)) };
+        const next = { ...state, targets: state.targets.map((entry) => (entry.id === targetId ? (how === "done" ? { ...entry, applied: true, claim: null, review: false, steps: null } : { ...entry, claim: null, review: false }) : entry)) };
         await writeCard(fresh(message), next);
     });
 }
@@ -277,6 +300,7 @@ async function settleRow(message, { targetId, how }) {
 // never applied twice.) Exported for the weather's own cards with no check, applied at once.
 export async function applyCard(message) {
     if (!game.user.isGM) throw new Error("Only the GM applies the card.");
+    if (!trustedCard(message)) throw new Error("That card wasn't posted by a GM; nothing was applied.");
     return serially(message.id, async () => {
         const uncertain = [];
         for (const { id } of cardOf(fresh(message)).targets) {
@@ -291,7 +315,7 @@ export async function applyCard(message) {
                 continue;
             }
             const claim = foundry.utils?.randomID?.() ?? Math.random().toString(36).slice(2);
-            const claimed = await writeCard(fresh(message), { ...state, targets: state.targets.map((entry) => (entry.id === id ? { ...entry, claim } : entry)) }).catch(() => null);
+            const claimed = await writeCard(fresh(message), { ...state, targets: state.targets.map((entry) => (entry.id === id ? { ...entry, claim, claimAt: Date.now(), review: false } : entry)) }).catch(() => null);
             if (!claimed || cardOf(fresh(message))?.targets.find((entry) => entry.id === id)?.claim !== claim) {
                 uncertain.push(`${target.name}: its claim didn't save, so nothing was applied`);
                 continue;
@@ -308,15 +332,20 @@ export async function applyCard(message) {
             const row = target.degree === "automatic" ? state.automatic : state.degrees?.[target.degree];
             // (Rolled while it still suffocated, applied after it breathes again: that degree stands — the GMs told.)
             if (now.over) await noteToGM(`<p>${escapeHTML(target.name)}: ${escapeHTML(DEGREES[target.degree] ?? target.degree)} rolled on ${escapeHTML(state.title)} before ${escapeHTML(now.gone)}; applied as rolled.</p>`, { title: state.title }).catch(() => null);
+            const steps = { ...(target.steps ?? {}) };
             try {
-                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps));
             } catch (error) {
                 console.error(`${MODULE_ID} | ${state.title} on ${target.name}:`, error);
-                uncertain.push(`${target.name}: ${error.message}`);
+                // (Re-review 12-22: what finished kept on the row, and named to the GM, so a retry does only the rest.)
+                const finished = Object.keys(steps).filter((name) => !(name in (target.steps ?? {})));
+                const latest = cardOf(fresh(message));
+                await writeCard(fresh(message), { ...latest, targets: latest.targets.map((entry) => (entry.id === id ? { ...entry, steps, review: true } : entry)) }).catch(() => null);
+                uncertain.push(`${target.name}: ${error.message}${finished.length ? ` (done before it: ${finished.map(stepWords).join(", ")}; a retry does only the rest)` : " (nothing was done)"}`);
                 continue;
             }
             const after = cardOf(fresh(message));
-            const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null } : entry)) }).catch(() => null);
+            const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null, steps: null } : entry)) }).catch(() => null);
             if (!done) uncertain.push(`${target.name}: applied, but the card couldn't mark it`);
         }
         if (uncertain.length) await noteToGM(`<p>${escapeHTML(cardOf(fresh(message))?.title ?? "A card")}: check HP and effects, then choose Mark done or Allow retry for each row — ${uncertain.map(escapeHTML).join("; ")}.</p>`).catch(() => null);
@@ -324,8 +353,18 @@ export async function applyCard(message) {
 }
 
 
-async function applyRow(token, row, state) {
+// (Re-review 12-22: each part of a row recorded in steps as it finishes — { name: result } —, so after a failure part-way "Allow retry" does
+// only what's left: the damage isn't dealt twice. A part's result another needs — knocked out — kept with it.)
+const stepWords = (name) => /^damage\d*$/.test(name) ? "damage" : name.startsWith("condition:") ? name.slice(10) : ({ fallNote: "the fall's note", nonlethal: "nonlethal damage", persistent: "persistent damage", landCheck: "the landing check", fellHook: "the fall's hand-off", returnTo: "moved back", free: "freed", dies: "dead" })[name] ?? name;
+async function applyRow(token, row, state, steps = {}) {
     const actor = token.actor;
+    const step = async (name, run) => {
+        if (name in steps) return steps[name];
+        const result = await run();
+        // (Only plain results kept — they're written to the card's flags —, a document or a roll as just "done".)
+        steps[name] = result && typeof result === "object" && Object.getPrototypeOf(result) === Object.prototype ? result : true;
+        return result;
+    };
     const parts = [];
     if (row.damage) for (const part of state.rolled ?? []) {
         const amount = Math.floor(part.total * row.damage);
@@ -336,41 +375,41 @@ async function applyRow(token, row, state) {
     const fall = fallFeet === null ? null : easedFall(fallFeet, fallEasesOf(actor));
     // (2026-10-29, Impact Jelly: a nonlethal fall's damage on its own, after the rest — knocked out, not dying, when it's what drops it.)
     if (fall?.damage && !fall.nonlethal) parts.push(`${fall.damage}[bludgeoning]`);
-    if (fall?.by) {
+    if (fall?.by) await step("fallNote", async () => {
         const reduced = [...fall.reductions.map((entry) => `${entry.amount} less from ${escapeHTML(entry.source ?? "an item")}`), ...(fall.halved ? [`halved by ${escapeHTML(fall.halved)}`] : []), ...(fall.nonlethal ? [`nonlethal by ${escapeHTML(fall.nonlethal)}`] : []), ...(fall.landCheck ? [`a DC ${fall.landCheck.dc} check to land standing`] : [])].join(", ");
         await noteToGM(`<p>${escapeHTML(token.name)}'s fall: ${fallFeet} feet, ${fall.damage ? `${fall.feet === fallFeet ? "" : `as if ${fall.feet}, `}${fall.damage} damage` : "no damage"}${reduced ? ` (${reduced})` : ""} (${escapeHTML(fall.by)}).</p>`, { title: "Falling" });
-    }
+    });
     const live = parts.filter((part) => !part.startsWith("0["));
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find((roll) => roll?.name === "DamageRoll");
     // (The clock's hits, several on one card: each applied on its own, its resistance with it — suite review 12-20.)
-    if (state.perHit) for (const part of live) await actor.applyDamage({ damage: await new DamageRoll(part).evaluate(), token });
-    else if (live.length) {
+    if (state.perHit) for (const [index, part] of live.entries()) await step(`damage${index}`, async () => actor.applyDamage({ damage: await new DamageRoll(part).evaluate(), token }));
+    else if (live.length) await step("damage", async () => {
         const roll = await new DamageRoll(live.length === 1 ? live[0] : `{${live.join(",")}}`).evaluate();
         await actor.applyDamage({ damage: roll, token });
-    }
-    const knockedOut = fall?.damage > 0 && fall.nonlethal ? await nonlethalDamage(actor, `${fall.damage}[bludgeoning]`, token) : false;
-    if (row.persistent) await persistentDamage(actor, row.persistent.formula, row.persistent.type, token);
-    for (const condition of row.conditions ?? []) await actor.increaseCondition?.(condition.slug);
+    });
+    const knockedOut = fall?.damage > 0 && fall.nonlethal ? (await step("nonlethal", async () => ({ knockedOut: Boolean(await nonlethalDamage(actor, `${fall.damage}[bludgeoning]`, token)) }))).knockedOut : false;
+    if (row.persistent) await step("persistent", () => persistentDamage(actor, row.persistent.formula, row.persistent.type, token));
+    for (const condition of row.conditions ?? []) await step(`condition:${condition.slug}`, () => actor.increaseCondition?.(condition.slug));
     // (Its check to land standing, Impact Jelly's: rolled when the fall would leave it prone and it's still awake; standing on a success.)
-    const standing = fall?.prone && fall.landCheck && !knockedOut ? await landStanding(actor, fall.landCheck) : false;
-    if (fall?.prone && !standing) await actor.increaseCondition?.("prone");
+    const standing = fall?.prone && fall.landCheck && !knockedOut ? (await step("landCheck", async () => ({ standing: Boolean(await landStanding(actor, fall.landCheck)) }))).standing : false;
+    if (fall?.prone && !standing) await step("prone", () => actor.increaseCondition?.("prone"));
     // (A structure's card: what the degree does to it — opened, broken open, jammed, a success toward its lock. scripts/structures.js.)
-    if (row.structure && state.structure) await applyStructure(state.structure, row.structure);
+    if (row.structure && state.structure) await step("structure", () => applyStructure(state.structure, row.structure));
     // (2026-10-26, for the item module: the fall done — an Impact Foam Chassis used up, its foam around the creature.)
     // (2026-10-29: and nonlethal, its source or null; knockedOut; standing — landed standing on its check.)
-    if (fall) Hooks.callAll(`${MODULE_ID}.fell`, { token, feet: fallFeet, damage: fall.before, applied: fall.damage, reductions: fall.reductions, halved: fall.halved ?? null, nonlethal: fall.nonlethal ?? null, knockedOut, standing });
-    if (row.buried) await buryCreature(token, { snow: row.buried.snow, title: state.title, dc: state.check?.dc ?? 20, airless: Boolean(state.airless) });
+    if (fall) await step("fellHook", () => Hooks.callAll(`${MODULE_ID}.fell`, { token, feet: fallFeet, damage: fall.before, applied: fall.damage, reductions: fall.reductions, halved: fall.halved ?? null, nonlethal: fall.nonlethal ?? null, knockedOut, standing }));
+    if (row.buried) await step("buried", () => buryCreature(token, { snow: row.buried.snow, title: state.title, dc: state.check?.dc ?? 20, airless: Boolean(state.airless) }));
     // (A failed Balance: back where its move started.)
-    if (row.returnTo) await (token.document ?? token).update({ x: row.returnTo.x, y: row.returnTo.y, elevation: row.returnTo.elevation }, { teleport: true, animate: false, [MODULE_ID]: { forced: true } });
-    if (row.carried) await pushToken(token, row.carried.feet, row.carried.direction);
-    if (row.pushed) await pushToken(token, row.pushed.feet, row.pushed.direction);
-    if (row.part) await partRegion(row.part);
+    if (row.returnTo) await step("returnTo", () => (token.document ?? token).update({ x: row.returnTo.x, y: row.returnTo.y, elevation: row.returnTo.elevation }, { teleport: true, animate: false, [MODULE_ID]: { forced: true } }));
+    if (row.carried) await step("carried", () => pushToken(token, row.carried.feet, row.carried.direction));
+    if (row.pushed) await step("pushed", () => pushToken(token, row.pushed.feet, row.pushed.direction));
+    if (row.part) await step("part", () => partRegion(row.part));
     // (Dug out: the buried creature the card is for. Dead of suffocation: no Hit Points left, dying at its most for a character.)
-    if (row.free) {
+    if (row.free) await step("free", async () => {
         const buried = await fromUuid(row.free).catch(() => null);
         if (buried?.actor) await freeCreature(buried.actor);
-    }
-    if (row.dies) {
+    });
+    if (row.dies) await step("dies", async () => {
         await actor.update({ "system.attributes.hp.value": 0 });
         if (actor.type === "character") await actor.increaseCondition?.("dying", { value: Number(actor.system?.attributes?.dying?.max) || 4 });
         if (token.combatant) await token.combatant.update({ defeated: true });
@@ -380,7 +419,7 @@ async function applyRow(token, row, state) {
         } catch (error) {
             console.warn(`${MODULE_ID} | the dead marker on ${actor.name}:`, error);
         }
-    }
+    });
 }
 
 // Damage with no check, applied at once (the weather's ticks): one roll a creature, PF2e's damage message for each.

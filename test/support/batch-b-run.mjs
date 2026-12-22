@@ -41,7 +41,7 @@ Object.assign(globalThis, {
     Hooks: { callAll() {} },
     game: { time: { worldTime: 0 }, settings: { get: () => 3600 }, user: { isGM: true, id: "gm", name: "GM" }, users: { filter: (test) => [{ id: "gm", isGM: true }, { id: "p", isGM: false }].filter(test), activeGM: { isSelf: true, id: "gm" } }, messages, modules: new Map() },
     fromUuid: async (uuid) => docs.get(uuid) ?? null,
-    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], ...data }); messages.set(made.id, made); return made; } }
+    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], author: globalThis.game?.user, ...data }); messages.set(made.id, made); return made; } }
 });
 const { MODULE_ID } = await get("foundry");
 const { postCard, applyCard, cardOf, onRollMessage, onPreCreateMessage } = await get("cards");
@@ -131,7 +131,7 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
 // Astra's hold on 4113169 (fix/test/support/retry.mjs): the hidden creature's card vetoed or thrown, the record of a post vetoed, a token
 // given another creature before the retry; two lightning strikes with a save; a PC's token replaced on the same journey.
 {
-    const roll = (m, id, outcome) => onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 40 }] });
+    const roll = (m, id, outcome) => onRollMessage({ author: globalThis.game.user, flags: { pf2e: { context: { type: "saving-throw", identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 40 }] });
     const random = Math.random;
     Math.random = () => 0.9;
     for (const mode of ["normal", "nullHidden", "throwHidden", "removeVeto", "swap"]) {
@@ -199,7 +199,7 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
         await onTurnEnd(turn, combat);
         return { card: true, atRoll, afterApply, total: pushes - before };
     };
-    const roll = (m, id, outcome) => onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 10 }] });
+    const roll = (m, id, outcome) => onRollMessage({ author: globalThis.game.user, flags: { pf2e: { context: { type: "saving-throw", identifier: `${MODULE}:${m.id}:${id}`, outcome } } }, rolls: [{ total: 10 }] });
     out.wind = {
         critApply: await run("criticalFailure", { apply: true }),
         critNoApply: await run("criticalFailure"),
@@ -320,7 +320,7 @@ const clockCards = (s) => [...messages.values()].filter((message) => cardOf(mess
     const turn = { id: "turn-together", token: flier }, combat = { round: 1 }, count = messages.size;
     await onTurnStart(turn, combat);
     const card = [...messages.values()].slice(count).find((m) => cardOf(m)?.wind);
-    await onRollMessage({ flags: { pf2e: { context: { identifier: `${MODULE}:${card.id}:t0`, outcome: "criticalFailure" } } }, rolls: [{ total: 10 }] });
+    await onRollMessage({ author: globalThis.game.user, flags: { pf2e: { context: { type: "saving-throw", identifier: `${MODULE}:${card.id}:t0`, outcome: "criticalFailure" } } }, rolls: [{ total: 10 }] });
     await Promise.all([applyCard(card), onTurnEnd(turn, combat)]);
     await onTurnEnd(turn, combat);
     out.windTogether = pushes;

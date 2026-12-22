@@ -41,7 +41,7 @@ Object.assign(globalThis, {
     Hooks: { callAll() {} },
     game: { time: { worldTime: 0 }, settings: { get: () => 3600 }, user: { isGM: true, id: "gm", name: "GM" }, users: { filter: (test) => [{ id: "gm", isGM: true }, { id: "p", isGM: false }].filter(test), activeGM: { isSelf: true, id: "gm" } }, messages, modules: new Map() },
     fromUuid: async (uuid) => docs.get(uuid) ?? null,
-    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], ...data }); messages.set(made.id, made); return made; } }
+    ChatMessage: { getWhisperRecipients: () => [], async create(data) { const made = doc({ whisper: [], author: globalThis.game?.user, ...data }); messages.set(made.id, made); return made; } }
 });
 const { MODULE_ID } = await get("foundry");
 const { postCard, applyCard, cardOf, onRollMessage, onPreCreateMessage } = await get("cards");

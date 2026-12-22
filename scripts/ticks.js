@@ -9,7 +9,7 @@ import { clockDamage, fatigueHours, lightningChances, turnStartDamage } from "..
 import { categoryDice, levelOf } from "../../pf2e-resolution-core/src/environment/catalog.js";
 import { effectiveWeather, ignoresWeather } from "../../pf2e-resolution-core/src/environment/weather.js";
 import { disasterCard } from "../../pf2e-resolution-core/src/environment/disasters.js";
-import { applyCard, cardOf, cardRecipients, changeCard, hitTokens, postCard, postDelivery, rollCardDamage } from "./cards.js";
+import { applyCard, cardOf, cardRecipients, trustedCard, changeCard, hitTokens, postCard, postDelivery, rollCardDamage } from "./cards.js";
 import { syncToken } from "./sync.js";
 import { breathTurnEnd } from "./breath.js";
 import { pushToken } from "./movement.js";
@@ -73,7 +73,7 @@ async function turnEnd(combat, combatant, round) {
     if (weather.current && !creature.flying) await pushToken(token, weather.current.feet, weather.current.direction);
     // (The wind's card for this turn, still aloft: blown once — a failure now, a critical failure now unless the GM's Apply blew it already.
     // No roll on it: not blown, the GM told. Suite review 12-20.)
-    const card = game.messages.contents.findLast((message) => cardOf(message)?.wind?.combatantId === combatant.id && cardOf(message).wind.round === round);
+    const card = game.messages.contents.findLast((message) => trustedCard(message)?.wind?.combatantId === combatant.id && cardOf(message).wind.round === round);
     const wind = cardOf(card);
     const row = wind?.targets[0];
     if (!wind || wind.wind.blown || !row || !creature.flying || ignoresWeather(creature, "wind-movement")) return;

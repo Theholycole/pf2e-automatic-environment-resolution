@@ -7,7 +7,7 @@
 import { creatureOf, isCreature, sceneState } from "./foundry.js";
 import { effectiveWeather, ignoresWeather } from "../../pf2e-resolution-core/src/environment/weather.js";
 import { levelOf } from "../../pf2e-resolution-core/src/environment/catalog.js";
-import { cardOf, postCard } from "./cards.js";
+import { cardOf, postCard, trustedCard } from "./cards.js";
 
 const USER_MOVES = new Set(["dragging", "keyboard"]);
 const SIZE_PENALTY = { tiny: -2, sm: -1 };
@@ -46,7 +46,7 @@ export function windMoveGate(tokenDoc, movement) {
     if (!combatant) return;
     const trouble = groundWind(tokenDoc);
     if (!trouble) return;
-    const card = game.messages.contents.findLast((message) => cardOf(message)?.groundWind?.combatantId === combatant.id && cardOf(message).groundWind.round === combat.round);
+    const card = game.messages.contents.findLast((message) => trustedCard(message)?.groundWind?.combatantId === combatant.id && cardOf(message).groundWind.round === combat.round);
     const degree = cardOf(card)?.targets?.[0]?.degree ?? null;
     if (degree === "success" || degree === "criticalSuccess") return;
     if (!card) {
