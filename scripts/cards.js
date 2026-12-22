@@ -140,6 +140,13 @@ export function bindCard(message, html) {
             if (!actor?.isOwner) button.replaceWith(document.createTextNode("…"));
         }
     }
+    // (Astra's third 12-22 recheck: a card stored before decisions carried their claim — its buttons without data-claim — gets it from the
+    // card's own state as it's shown, so the GM's decision still counts; a row with no claim now has nothing to settle.)
+    for (const button of html.querySelectorAll('[data-env-action="settle"]:not([data-claim])') ?? []) {
+        const claim = state.targets.find((entry) => entry.id === button.dataset.target)?.claim;
+        if (claim) button.dataset.claim = claim;
+        else button.remove();
+    }
     html.querySelectorAll("[data-env-action]").forEach((button) => button.addEventListener("click", async (event) => {
         event.preventDefault();
         button.disabled = true;

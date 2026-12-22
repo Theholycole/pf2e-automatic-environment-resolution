@@ -167,4 +167,21 @@ for (const mode of ["throws", "vetoed"]) {
     out.pending = { applying: /Applying…/.test(html), stamped: /data-env-review-at=/.test(html) };
     out.appliedText = /pf2e-env-sr-only">Applied</.test(cardHTML({ title: "Test", targets: [{ id: "t0", name: "A", degree: "failure", applied: true }] }));
 }
+// (Astra's third 12-22 recheck: a card stored before buttons carried their claim — the GM's click still settles that row.)
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    const error = console.error; console.error = () => {};
+    t.actor.failCondition = true;
+    await applyCard(m);
+    console.error = error;
+    const claim = cardOf(m).targets[0].claim;
+    const make = (how) => { const button = { dataset: { envAction: "settle", how, target: "t0" }, removed: false, remove() { this.removed = true; }, addEventListener(_, fn) { this.click = fn; } }; return button; };
+    const done = make("done"), stray = { ...make("again"), dataset: { envAction: "settle", how: "again", target: "nobody" } };
+    const buttons = [done, stray];
+    const html = { querySelectorAll: (selector) => (selector.includes('settle"]:not([data-claim])') ? buttons.filter((button) => !button.dataset.claim) : selector === "[data-env-action]" ? buttons.filter((button) => !button.removed) : []) };
+    bindCard(m, html);
+    await done.click({ preventDefault() {} });
+    out.legacyButtons = { claimGiven: done.dataset.claim === claim, strayRemoved: stray.removed, applied: Boolean(cardOf(m).targets[0].applied) };
+}
 console.log(JSON.stringify(out));
