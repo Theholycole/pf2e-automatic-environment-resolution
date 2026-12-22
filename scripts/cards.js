@@ -185,7 +185,7 @@ async function rollTarget(message, targetId) {
     // (A hidden creature's, or a private card's: the GMs' roll.)
     const secret = state.secret || hiddenOf(now.token);
     // (The action's own roll options too — a crowbar's bonus to Force Open.)
-    await statistic.roll({ dc: { value: state.check.dc, label: `${state.title} DC` }, identifier: identifierOf(message.id, targetId), skipDialog: true, ...(secret ? { rollMode: "gmroll" } : {}), extraRollOptions: ["environment", `environment:${state.key ?? "check"}`, ...(state.rollOptions ?? [])], ...(modifiers.length ? { modifiers } : {}) });
+    await statistic.roll({ dc: { value: state.check.dc, label: `${state.title} DC` }, identifier: identifierOf(message.id, targetId), skipDialog: true, ...(secret ? { rollMode: "gmroll" } : {}), extraRollOptions: ["environment", `environment:${state.key ?? "check"}`, ...(state.rolled?.length ? ["damaging-effect"] : []), ...(state.rollOptions ?? [])], ...(modifiers.length ? { modifiers } : {}) });
 }
 
 // A roll's message from a card's button (any client posts it; the active GM records it on the card, one change at a time).
