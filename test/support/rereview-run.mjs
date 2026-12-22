@@ -86,14 +86,14 @@ const card = (tokens) => postCard({ title: "Test", check: { statistic: "reflex",
     t.actor.failCondition = true;
     await applyCard(m);
     const row = cardOf(m).targets[0];
-    const note = [...messages.values()].map((message) => message.content ?? "").find((content) => /Allow retry/.test(content) && /done before it/.test(content)) ?? null;
+    const note = [...messages.values()].map((message) => message.content ?? "").find((content) => /allow its retry and press Apply/.test(content) && /done before it/.test(content)) ?? null;
     out.partial = { hp: t.actor.hp, steps: row.steps, review: row.review, reviewShown: /Awaiting GM review/.test(m.content) && !/data-env-claim-at/.test(m.content), note: Boolean(note) };
     await m.update({ [`flags.${MODULE}.card`]: { ...cardOf(m), targets: cardOf(m).targets.map((entry) => ({ ...entry, claim: null, review: false })) } });
     await applyCard(m);
     out.retry = { hp: t.actor.hp, conditions: [...t.actor.conditions], applied: cardOf(m).targets[0].applied, unsureShown: /Unsure: prone/.test(m.content) && /data-how="redo" data-step="condition:prone"/.test(m.content) };
     // (Astra's 12-22 recheck: the GM, having checked, does the unsure step now — the next Apply does it, once, and the row is done.)
     t.actor.failCondition = false;
-    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "redo", step: "condition:prone" } } } } }));
+    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "redo", step: "condition:prone", claim: cardOf(m).targets[0].claim } } } } }));
     await applyCard(m);
     out.redo = { hp: t.actor.hp, conditions: t.actor.conditions, applied: cardOf(m).targets[0].applied, steps: cardOf(m).targets[0].steps };
 }
@@ -117,11 +117,31 @@ for (const point of [1, 2, 4]) {
     const create = ChatMessage.create;
     ChatMessage.create = async () => null;
     await applyCard(m);
-    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "again" } } } } }));
+    await (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: { targetId: "t0", how: "again", claim: cardOf(m).targets[0].claim } } } } }));
     await applyCard(m);
     ChatMessage.create = create;
     const row = cardOf(m).targets[0];
     out.unsureKept = { hp: t.actor.hp, conditions: [...t.actor.conditions], applied: Boolean(row.applied), steps: row.steps, shown: /Unsure: prone/.test(m.content) };
+}
+// (Astra's third 12-22 recheck, its stale probe: damage refused before it lands; redo; damage lands and throws; a late copy of the first
+// redo — for the old claim — does nothing, so the next Apply deals no second damage.)
+{
+    const s = scene(), t = token(s, "A"), m = await card([t]);
+    await roll(m, "t0", "failure", globalThis.game.user);
+    const apply = t.actor.applyDamage.bind(t.actor);
+    let attempt = 0;
+    t.actor.applyDamage = async (damage) => { attempt++; if (attempt > 1) await apply(damage); if (attempt < 3) throw new Error("refused or late"); };
+    const error = console.error; console.error = () => {};
+    await applyCard(m);
+    const old = { targetId: "t0", step: "damage", how: "redo", claim: cardOf(m).targets[0].claim };
+    const settle = async (decision) => (await get("cards")).onCardRequest(doc({ author: globalThis.game.user, flags: { [MODULE]: { cardApply: { messageId: m.id, settle: decision } } } }));
+    const hp = [t.actor.hp];
+    await settle(old); await applyCard(m); hp.push(t.actor.hp);
+    await settle(old); await applyCard(m); hp.push(t.actor.hp);
+    await settle({ ...old, claim: "made-up" }); await applyCard(m); hp.push(t.actor.hp);
+    console.error = error;
+    const row = cardOf(m).targets[0];
+    out.staleRedo = { hp, applied: Boolean(row.applied), steps: row.steps, label: /Allow damage retry/.test(m.content) };
 }
 // Astra's 12-22 recheck 1: damage that lands then throws; a failed condition whose review write is vetoed. Allow retry, Apply: no second damage.
 for (const mode of ["throws", "vetoed"]) {

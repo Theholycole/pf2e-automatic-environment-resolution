@@ -38,3 +38,7 @@ test("a row being applied reads 'Applying…' (its review stamped for bindCard t
     assert.deepEqual(out.pending, { applying: true, stamped: true });
     assert.equal(out.appliedText, true);
 });
+
+test("Astra's third 12-22 recheck: a late copy of an earlier redo, or one for a claim never shown, doesn't clear a later unsure step", () => {
+    assert.deepEqual(out.staleRedo, { hp: [50, 40, 40, 40], applied: false, steps: { damage: "pending" }, label: true });
+});

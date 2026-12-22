@@ -104,7 +104,7 @@ export function cardHTML(state) {
         const unsure = Object.keys(target.steps ?? {}).filter((name) => target.steps[name] === PENDING);
         const stamp = target.claim && !target.applied && !review ? ` data-env-claim-at="${Number(target.claimAt)}"` : "";
         const mark = target.applied ? '<i class="fa-solid fa-check" aria-hidden="true"></i><span class="pf2e-env-sr-only">Applied</span>'
-            : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span>${unsure.length ? ` <span class="pf2e-env-unsure">Unsure: ${unsure.map((name) => escapeHTML(stepWords(name))).join(", ")} — may or may not have happened. Check, then mark the row done, or do it now:</span> ${unsure.map((name) => `<button type="button" data-env-action="settle" data-how="redo" data-step="${escapeHTML(name)}" data-target="${target.id}">Do ${escapeHTML(stepWords(name))} now</button>`).join(" ")}` : ""}<button type="button" data-env-action="settle" data-how="done" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-target="${target.id}">${unsure.length ? "Retry the rest" : "Allow retry"}</button>`
+            : target.claim ? `<span class="pf2e-env-uncertain">Awaiting GM review</span>${unsure.length ? ` <span class="pf2e-env-unsure">Unsure: ${unsure.map((name) => escapeHTML(stepWords(name))).join(", ")} — may or may not have happened. Check by hand: if it happened, mark the row done; if not, allow its retry, then press Apply.</span> ${unsure.map((name) => `<button type="button" data-env-action="settle" data-how="redo" data-step="${escapeHTML(name)}" data-claim="${escapeHTML(target.claim)}" data-target="${target.id}">Allow ${escapeHTML(stepWords(name))} retry</button>`).join(" ")}` : ""}<button type="button" data-env-action="settle" data-how="done" data-claim="${escapeHTML(target.claim)}" data-target="${target.id}">Mark done</button> <button type="button" data-env-action="settle" data-how="again" data-claim="${escapeHTML(target.claim)}" data-target="${target.id}">${unsure.length ? "Retry the rest" : "Allow retry"}</button>`
             : "";
         const uncertain = target.claim && !target.applied;
         const applying = stamp ? `<span class="pf2e-env-applying"${stamp}>Applying…</span>` : "";
@@ -117,7 +117,7 @@ export function cardHTML(state) {
         <header><strong>${escapeHTML(state.title)}</strong></header>
         ${check}${damage}
         <table class="pf2e-env-targets"><tbody>${rows}</tbody></table>
-        ${state.targets.some(row => row.claim && !row.applied) ? `<p class="pf2e-env-note" data-env-settle-help${state.targets.some(row => row.claim && !row.applied && (row.review || !row.claimAt)) ? "" : ` data-env-review-at="${Math.min(...state.targets.filter(row => row.claim && !row.applied).map(row => Number(row.claimAt)))}"`}>Check HP and effects first. If the change happened, mark it done. Otherwise allow a retry, then press Apply.</p>` : ""}
+        ${state.targets.some(row => row.claim && !row.applied) ? `<p class="pf2e-env-note" data-env-settle-help${state.targets.some(row => row.claim && !row.applied && (row.review || !row.claimAt)) ? "" : ` data-env-review-at="${Math.min(...state.targets.filter(row => row.claim && !row.applied).map(row => Number(row.claimAt)))}"`}>Check HP and effects first. If the change happened, mark it done. Otherwise allow a retry (or retry the rest), then press Apply.</p>` : ""}
         ${open ? '<button type="button" data-env-action="apply" class="pf2e-env-apply"><i class="fa-solid fa-check-double"></i> Apply (GM)</button>' : ""}
         ${notes}
     </div>`;
@@ -146,7 +146,7 @@ export function bindCard(message, html) {
         try {
             if (button.dataset.envAction === "roll") await rollTarget(message, button.dataset.target);
             else if (button.dataset.envAction === "apply") await requestApply(message);
-            else if (button.dataset.envAction === "settle") await requestApply(message, { settle: { targetId: button.dataset.target, how: button.dataset.how, step: button.dataset.step ?? null } });
+            else if (button.dataset.envAction === "settle") await requestApply(message, { settle: { targetId: button.dataset.target, how: button.dataset.how, step: button.dataset.step ?? null, claim: button.dataset.claim ?? null } });
         } catch (error) {
             ui.notifications.error(error.message);
             console.error(`${MODULE_ID} |`, error);
@@ -285,12 +285,14 @@ export async function onCardRequest(message) {
     }
 }
 
-async function settleRow(message, { targetId, how, step = null }) {
+async function settleRow(message, { targetId, how, step = null, claim = null }) {
     if (!game.user.isGM) throw new Error("Only the GM settles a row.");
     return serially(message.id, async () => {
         const state = cardOf(fresh(message));
         const target = state?.targets.find((entry) => entry.id === targetId);
-        if (!target?.claim || target.applied) return;
+        // (Astra's third 12-22 recheck: a decision counts only for the claim the GM was shown — a late or repeated one about an earlier
+        // attempt does nothing. Checked in the card's queue, the same as Apply.)
+        if (!target?.claim || target.applied || !claim || claim !== target.claim) return;
         // ("redo": the GM, having checked, says an unsure step didn't happen — its reservation dropped, so the next Apply does it.)
         const redo = (steps) => (how === "redo" && steps?.[step] === PENDING ? Object.fromEntries(Object.entries(steps).filter(([key]) => key !== step)) : steps);
         if (how === "redo" && target.steps?.[step] !== PENDING) return;
@@ -386,7 +388,9 @@ export async function applyCard(message) {
             const done = await writeCard(fresh(message), { ...after, targets: after.targets.map((entry) => (entry.id === id ? { ...entry, applied: true, claim: null, steps: null } : entry)) }).catch(() => null);
             if (!done) uncertain.push(`${target.name}: applied, but the card couldn't mark it`);
         }
-        if (uncertain.length) await noteToGM(`<p>${escapeHTML(cardOf(fresh(message))?.title ?? "A card")}: check HP and effects, then choose Mark done or Allow retry for each row — ${uncertain.map(escapeHTML).join("; ")}.</p>`).catch(() => null);
+        // (The settling words only when a row is left to settle — a closed row has no buttons.)
+        const open = cardOf(fresh(message))?.targets.some((entry) => entry.claim && !entry.applied && !entry.gone);
+        if (uncertain.length) await noteToGM(`<p>${escapeHTML(cardOf(fresh(message))?.title ?? "A card")}: ${uncertain.map(escapeHTML).join("; ")}.${open ? " On the card, check HP and effects for each row awaiting review, then mark it done, or allow its retry and press Apply." : ""}</p>`).catch(() => null);
     });
 }
 
