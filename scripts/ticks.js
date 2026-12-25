@@ -151,7 +151,7 @@ async function dueDeliveries(scene, data, from, now) {
         const bind = (list) => list.map((token) => ({ tokenUuid: (token.document ?? token).uuid, actorUuid: token.actor.uuid }));
         const parts = [...(shown.length ? [{ key: "public", recipients: bind(shown), messageId: null }] : []), ...(secret.length ? [{ key: "secret", recipients: bind(secret), messageId: null }] : [])];
         // (Its id: the scene, the clock and its place in this tick — the same for no other delivery.)
-        if (parts.length) due.push({ id: `${scene.uuid ?? scene.id}@${now}#${due.length}`, card, rolled: await rollCardDamage(card), apply, parts });
+        if (parts.length) due.push({ id: `${scene.uuid ?? scene.id}@${now}#${due.length}`, card: { ...card, effectUse: foundry.utils.randomID() }, rolled: await rollCardDamage(card), apply, parts });
     };
     const strikes = [];
     for (const token of livingTokens(scene)) {

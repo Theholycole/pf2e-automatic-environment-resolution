@@ -56,7 +56,7 @@ const scene = (state = {}) => doc({ tokens: [], flags: { [MODULE]: { environment
 function token(parent, name = "A", { linked = true } = {}) {
     const actor = doc({
         type: "character", name, items: [], system: { attributes: { hp: { max: 50, value: 50 } } }, hp: 50, conditions: [], itemTypes: { effect: [] }, isOwner: true,
-        async applyDamage({ damage }) { this.hp -= damage.total; },
+        uses: [], async applyDamage({ damage, effectUse }) { this.uses.push(effectUse); if (this.fails) { this.fails = false; throw new Error("deliberate"); } this.hp -= damage.total; },
         async increaseCondition(slug) { this.conditions.push(slug); },
         async createEmbeddedDocuments(_, list) { this.itemTypes.effect.push(...list.map(doc)); },
         async deleteEmbeddedDocuments(_, ids) { this.itemTypes.effect = this.itemTypes.effect.filter((effect) => !ids.includes(effect.id)); },
@@ -205,6 +205,40 @@ for (const mode of ["normal", "nullCreate", "nullUpdate"]) {
     const { tickScene } = await get("ticks");
     await tickScene(s, 60);
     out.mixedTick = { hp: [a.actor.hp, b.actor.hp], whispers: [...messages.values()].filter((message) => cardOf(message)?.key === "clock").map((message) => message.whisper) };
+}
+// A stand and its user, one hidden: the two cards of one roll name the same use, in either order and on a retry; the next card its own.
+for (const order of ["public", "secret"]) {
+    const s = scene(), user = token(s, "User"), stand = token(s, "Stand");
+    stand.hidden = true;
+    const cards = async () => { await fire([user, stand]); const both = [...messages.values()].slice(-2); return order === "public" ? both : both.reverse(); };
+    const [one, two] = await cards(), warn = console.warn, error = console.error;
+    await applyCard(one);
+    const late = order === "public" ? stand.actor : user.actor;
+    late.fails = true;
+    console.warn = console.error = () => {};
+    await applyCard(two).catch(() => null);
+    console.warn = warn; console.error = error;
+    const row = cardOf(two).targets[0];
+    await two.update({ [`flags.${MODULE}.card`]: { ...cardOf(two), targets: [{ ...row, claim: null, review: false, steps: null }] } });
+    await applyCard(two);
+    for (const message of await cards()) await applyCard(message);
+    out[`split:${order}`] = { user: user.actor.uses, stand: stand.actor.uses };
+}
+// The clock's: the same use on both cards, the one posted only at a later tick (from the scene's stored entry) too; the next delivery its own.
+{
+    const s = scene({ ash: { level: "light", chance: 1000 } }), user = token(s, "User"), stand = token(s, "Stand"), create = ChatMessage.create, warn = console.warn;
+    stand.hidden = true;
+    const { tickScene } = await get("ticks");
+    let refused = 0;
+    ChatMessage.create = async (data) => { if (data.flags?.[MODULE]?.card?.secret && !refused++) throw new Error("deliberate"); return create(data); };
+    console.warn = () => {};
+    await tickScene(s, 60);
+    console.warn = warn;
+    s.flags[MODULE] = JSON.parse(JSON.stringify(s.flags[MODULE]));
+    await tickScene(s, 60);
+    ChatMessage.create = create;
+    await tickScene(s, 120);
+    out["split:clock"] = { refused, user: user.actor.uses, stand: stand.actor.uses };
 }
 // Standards 1: a door destroyed while its chat line fails, read back as stored (a reload), then repaired; replaced while destroyed.
 for (const fail of [false, true, "partial"]) {

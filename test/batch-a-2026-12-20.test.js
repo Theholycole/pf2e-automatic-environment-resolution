@@ -56,3 +56,18 @@ test("Astra's edges on 42781c1: a swapped actor closed after its claim; hiding a
     assert.deepEqual(out.spellWhispered, [{ whisper: ["p", "gm"], seen: true, hidden: false }, { whisper: ["gm"], seen: false, hidden: true }]);
     assert.deepEqual(out.mixedTick, { hp: [40, 40], whispers: [[], ["gm"]] });
 });
+
+test("a stand and its user, one of them hidden: one roll is one use on both cards, the next roll another", () => {
+    for (const order of ["public", "secret"]) {
+        const { user, stand } = out[`split:${order}`], [once, retried] = order === "public" ? [user, stand] : [stand, user];
+        assert.match(once[0], /^environment:.+:damage$/);
+        assert.deepEqual(retried, [once[0], once[0], once[1]], order);
+        assert.equal(once.length, 2);
+        assert.notEqual(once[0], once[1]);
+    }
+    const { refused, user, stand } = out["split:clock"];
+    assert.ok(refused > 0);
+    assert.equal(user.length, 2);
+    assert.deepEqual(stand, user);
+    assert.notEqual(user[0], user[1]);
+});

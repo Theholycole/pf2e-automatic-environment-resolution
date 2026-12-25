@@ -39,6 +39,8 @@ const fresh = (message) => game.messages?.get?.(message?.id) ?? message;
 export async function postCard(card, tokens, { speaker = "Environment", whisper = false } = {}) {
     const { shown, secret } = cardRecipients(tokens, whisper);
     const rolled = await rollCardDamage(card);
+    // (One roll, one use, on both cards: a stand and its user take it once, one of them hidden or not.)
+    card = { ...card, effectUse: foundry.utils.randomID() };
     let made = null;
     if (shown.length || !secret.length) made = await postDelivery(card, shown, rolled, { speaker });
     if (secret.length) {
@@ -365,7 +367,7 @@ export async function applyCard(message) {
                 if ((still.gone && !still.over) || still.token !== then.token || still.actor !== then.actor) throw Object.assign(new Error(still.gone ?? "its token now carries another creature"), { stale: still.gone ?? "its token now carries another creature" });
             };
             try {
-                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown, guard, use: `environment:${message.id}` }));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown, guard, use: `environment:${state.effectUse ?? message.id}` }));
             } catch (error) {
                 if (error.stale) {
                     const done = Object.keys(steps).filter((name) => steps[name] !== PENDING);
