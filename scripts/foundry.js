@@ -181,7 +181,7 @@ export function onPreCreateMessage(message, data) {
 }
 
 // Damage of one type rolled and applied through PF2e (its resistances, weaknesses and immunities): the roll.
-export async function dealDamage(token, formula, type, { label = "Environment", persistent = false } = {}) {
+export async function dealDamage(token, formula, type, { label = "Environment", persistent = false, effectUse } = {}) {
     const actor = token?.actor;
     if (!actor || !formula) return null;
     const DamageRoll = damageRollClass();
@@ -189,21 +189,21 @@ export async function dealDamage(token, formula, type, { label = "Environment", 
     // (A creature the GM has hidden: its roll and PF2e's damage message the GMs' — suite review 12-20.)
     const hidden = Boolean((token.document ?? token)?.hidden);
     await roll.toMessage({ speaker: { alias: label }, flavor: `<strong>${escapeHTML(label)}</strong>: ${escapeHTML(token.name)}` }, hidden ? { rollMode: "gmroll" } : {});
-    await privately(token, false, () => actor.applyDamage({ damage: roll, token: token.document ?? token }));
+    await privately(token, false, () => actor.applyDamage({ damage: roll, token: token.document ?? token, ...(effectUse ? { effectUse } : {}) }));
     return roll;
 }
 
 // A persistent damage condition on the creature: PF2e's own, from a persistent damage roll applied (as the ability module's cards give it).
-export async function persistentDamage(actor, formula, type, token = null) {
+export async function persistentDamage(actor, formula, type, token = null, effectUse = null) {
     const DamageRoll = damageRollClass();
     if (!actor || !DamageRoll || !formula) return;
     const roll = await new DamageRoll(`(${formula})[persistent,${type}]`).evaluate();
-    await actor.applyDamage({ damage: roll, token: token?.document ?? token ?? undefined });
+    await actor.applyDamage({ damage: roll, token: token?.document ?? token ?? undefined, ...(effectUse ? { effectUse } : {}) });
 }
 
 // (2026-10-29, the item module's Impact Jelly.) Nonlethal damage: PF2e's own applied, then, when it's what drops it to 0 Hit Points,
 // knocked out instead of dying (Player Core): unconscious, and no dying, dead mark or defeat PF2e gave it. → true when knocked out.
-export async function nonlethalDamage(actor, formula, token = null) {
+export async function nonlethalDamage(actor, formula, token = null, effectUse = null) {
     const DamageRoll = damageRollClass();
     if (!actor || !DamageRoll || !formula) return false;
     const hp = () => Number(actor.hitPoints?.value ?? actor.system?.attributes?.hp?.value);
@@ -211,7 +211,7 @@ export async function nonlethalDamage(actor, formula, token = null) {
     const doc = token?.document ?? token ?? null;
     const defeated = Boolean(doc?.combatant?.isDefeated);
     const roll = await new DamageRoll(formula).evaluate();
-    await actor.applyDamage({ damage: roll, token: doc ?? undefined, rollOptions: new Set(["nonlethal", "damage:trait:nonlethal"]) });
+    await actor.applyDamage({ damage: roll, token: doc ?? undefined, rollOptions: new Set(["nonlethal", "damage:trait:nonlethal"]), ...(effectUse ? { effectUse } : {}) });
     if (!(before > 0) || hp() > 0) return false;
     for (const condition of (actor.itemTypes?.condition ?? []).filter((entry) => entry.slug === "dying")) await condition.delete().catch(() => null);
     if (!defeated && doc?.combatant?.isDefeated) await doc.combatant.update({ defeated: false });

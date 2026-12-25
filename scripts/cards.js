@@ -365,7 +365,7 @@ export async function applyCard(message) {
                 if ((still.gone && !still.over) || still.token !== then.token || still.actor !== then.actor) throw Object.assign(new Error(still.gone ?? "its token now carries another creature"), { stale: still.gone ?? "its token now carries another creature" });
             };
             try {
-                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown, guard }));
+                if (row) await privately(then.token, state.secret, () => applyRow(then.token, row, state, steps, { persist, unknown, guard, use: `environment:${message.id}` }));
             } catch (error) {
                 if (error.stale) {
                     const done = Object.keys(steps).filter((name) => steps[name] !== PENDING);
@@ -406,8 +406,10 @@ export async function applyCard(message) {
 // only what's left: the damage isn't dealt twice. A part's result another needs — knocked out — kept with it.)
 const stepWords = (name) => /^damage\d*$/.test(name) ? "damage" : name.startsWith("condition:") ? name.slice(10) : ({ fallNote: "the fall's note", nonlethal: "nonlethal damage", persistent: "persistent damage", landCheck: "the landing check", fellHook: "the fall's hand-off", returnTo: "moved back", free: "freed", dies: "dead" })[name] ?? name;
 const PENDING = "pending";
-async function applyRow(token, row, state, steps = {}, { persist = async () => {}, unknown = [], guard = async () => {} } = {}) {
+async function applyRow(token, row, state, steps = {}, { persist = async () => {}, unknown = [], guard = async () => {}, use = null } = {}) {
     const actor = token.actor;
+    // (A stand and its user on the same card take each part of it once: the Stand module knows it by this, the same on a retry.)
+    const effectUse = (part) => (use ? { effectUse: `${use}:${part}` } : {});
     const step = async (name, run) => {
         if (name in steps) {
             if (steps[name] !== PENDING) return steps[name];
@@ -445,13 +447,13 @@ async function applyRow(token, row, state, steps = {}, { persist = async () => {
     const live = parts.filter((part) => !part.startsWith("0["));
     const DamageRoll = (CONFIG.Dice?.rolls ?? []).find((roll) => roll?.name === "DamageRoll");
     // (The clock's hits, several on one card: each applied on its own, its resistance with it — suite review 12-20.)
-    if (state.perHit) for (const [index, part] of live.entries()) await step(`damage${index}`, async () => actor.applyDamage({ damage: await new DamageRoll(part).evaluate(), token }));
+    if (state.perHit) for (const [index, part] of live.entries()) await step(`damage${index}`, async () => actor.applyDamage({ damage: await new DamageRoll(part).evaluate(), token, ...effectUse(`damage${index}`) }));
     else if (live.length) await step("damage", async () => {
         const roll = await new DamageRoll(live.length === 1 ? live[0] : `{${live.join(",")}}`).evaluate();
-        await actor.applyDamage({ damage: roll, token });
+        await actor.applyDamage({ damage: roll, token, ...effectUse("damage") });
     });
-    const knockedOut = fall?.damage > 0 && fall.nonlethal ? (await step("nonlethal", async () => ({ knockedOut: Boolean(await nonlethalDamage(actor, `${fall.damage}[bludgeoning]`, token)) }))).knockedOut : false;
-    if (row.persistent) await step("persistent", () => persistentDamage(actor, row.persistent.formula, row.persistent.type, token));
+    const knockedOut = fall?.damage > 0 && fall.nonlethal ? (await step("nonlethal", async () => ({ knockedOut: Boolean(await nonlethalDamage(actor, `${fall.damage}[bludgeoning]`, token, use && `${use}:nonlethal`)) }))).knockedOut : false;
+    if (row.persistent) await step("persistent", () => persistentDamage(actor, row.persistent.formula, row.persistent.type, token, use && `${use}:persistent`));
     for (const condition of row.conditions ?? []) await step(`condition:${condition.slug}`, () => actor.increaseCondition?.(condition.slug));
     // (Its check to land standing, Impact Jelly's: rolled when the fall would leave it prone and it's still awake; standing on a success.)
     const standing = fall?.prone && fall.landCheck && !knockedOut ? (await step("landCheck", async () => ({ standing: Boolean(await landStanding(actor, fall.landCheck)) }))).standing : false;
@@ -487,9 +489,11 @@ async function applyRow(token, row, state, steps = {}, { persist = async () => {
 
 // Damage with no check, applied at once (the weather's ticks): one roll a creature, PF2e's damage message for each.
 export async function hitTokens(tokens, { formula, type, label, persistent = false }) {
+    // (One call, one use: a stand and its user in the same storm take a tick once.)
+    const effectUse = `environment:${foundry.utils.randomID()}`;
     for (const token of tokens) {
         try {
-            await dealDamage(token, formula, type, { label, persistent });
+            await dealDamage(token, formula, type, { label, persistent, effectUse });
         } catch (error) {
             console.warn(`${MODULE_ID} | ${label} on ${token.name}:`, error);
         }
